@@ -1,0 +1,47 @@
+name: Build Sideloadly IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          xcodebuild -version
+          brew install xcodegen swiftgen
+
+      - name: Compile for iPhone
+        run: |
+          swiftgen config run --config Tools/SwiftGen/swiftgen-config.yml
+          xcodegen generate
+          xcodebuild -project ElementX.xcodeproj -scheme ElementX \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/vrumessenger-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=VRUMESSENGER_SIDELOAD \
+            build
+
+      - name: Package IPA
+        run: |
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/Payload"
+          ditto "$RUNNER_TEMP/vrumessenger-build/Build/Products/Release-iphoneos/ElementX.app" "$stage/Payload/ElementX.app"
+          rm -rf "$stage/Payload/ElementX.app/PlugIns"
+          (cd "$stage" && zip -qry "$GITHUB_WORKSPACE/VRUMessenger.ipa" Payload)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: VRUMessenger-sideload
+          path: VRUMessenger.ipa
+          if-no-files-found: error

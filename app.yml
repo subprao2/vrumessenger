@@ -1,0 +1,8 @@
+settings:
+  APP_DISPLAY_NAME: VRUMessenger
+  PRODUCTION_APP_NAME: VRUMessenger
+  APP_GROUP_IDENTIFIER: group.com.subprao2.vrumessenger
+  BASE_BUNDLE_IDENTIFIER: com.subprao2.vrumessenger
+  ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: "colors/accent-color"
+  DEVELOPMENT_TEAM: 2R4A4A7URW
+  IS_NIGHTLY_BUILD: false

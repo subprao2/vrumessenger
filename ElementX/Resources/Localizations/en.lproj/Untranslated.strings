@@ -1,0 +1,12 @@
+"untranslated" = "Untranslated";
+
+"action_vru_translate_ios" = "Translate";
+"screen_vru_translation_source_ios" = "Text to translate";
+"screen_vru_translation_language_ios" = "Target language";
+"screen_vru_translation_code_ios" = "VRUGram translation access code";
+"screen_vru_translation_disclosure_ios" = "When you tap Translate, this text is sent to the VRUGram translation service.";
+"screen_vru_translation_use_draft_ios" = "Replace draft with translation";
+"screen_vru_translation_draft_changed_ios" = "The draft changed. Copy the translation to use it.";
+"screen_vru_translation_code_save_error_ios" = "The access code could not be saved.";
+"screen_vru_translation_access_denied_ios" = "Check your VRUGram translation access code.";
+"screen_vru_translation_unavailable_ios" = "Translation is unavailable. Try again.";
