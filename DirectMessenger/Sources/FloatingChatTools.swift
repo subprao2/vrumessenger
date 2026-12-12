@@ -12,10 +12,10 @@ struct FloatingChatTools: View {
     var body: some View {
         GeometryReader { geometry in
             if geometry.size.height > 140 && geometry.size.width > 140 {
-                FloatingChatButton(title: "Công cụ dịch", icon: "translate", color: .blue,
+                FloatingChatButton(title: "Công cụ dịch", icon: "translate", color: .vruBlue,
                                    size: geometry.size, x: $translationX, y: $translationY,
                                    otherX: inventoryX, otherY: inventoryY, action: translation)
-                FloatingChatButton(title: "Kho phòng", icon: "building.2", color: .teal,
+                FloatingChatButton(title: "Kho phòng", icon: "building.2", color: .vruBlue,
                                    size: geometry.size, x: $inventoryX, y: $inventoryY,
                                    otherX: translationX, otherY: translationY, action: inventory)
             }

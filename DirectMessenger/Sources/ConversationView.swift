@@ -1,3 +1,4 @@
+import NaturalLanguage
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -36,7 +37,11 @@ struct ConversationView: View {
     @StateObject private var inventoryService = RoomInventoryService.shared
     @State private var inventorySheet: InventorySheet?
     @State private var roomReference: MarketplaceRoomReference?
-    @State private var displayedTranslations: [String: String] = [:]
+    @AppStorage("translation.autoIncoming") private var autoIncoming = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var displayedTranslations: [String: InlineTranslation] = [:]
+    @State private var automaticAttempts: [String: String] = [:]
+    @State private var translationPanelClosed = 0
 
     private var currentThread: Conversation { core.inbox.first { $0.id == thread.id } ?? thread }
     private var isRequest: Bool { !accepted && !(currentThread.requestList ?? "").isEmpty }
@@ -91,6 +96,8 @@ struct ConversationView: View {
         }
         .navigationTitle(currentThread.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.vruBlue.opacity(0.10), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar { chatToolbar }
         .safeAreaInset(edge: .top, spacing: 0) {
             if currentThread.isMarketplace {
@@ -108,7 +115,7 @@ struct ConversationView: View {
                     .background(.regularMaterial)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.teal)
+                .foregroundStyle(Color.vruBlue)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -126,6 +133,7 @@ struct ConversationView: View {
                 composer
             }
         }
+        .task(id: AutomaticTranslationWork(candidates: automaticCandidates, panelRevision: translationPanelClosed)) { await translateIncoming() }
         .onReceive(core.messageEvents, perform: apply)
         .task {
             await updateMessages(fromServer: false)
@@ -143,13 +151,13 @@ struct ConversationView: View {
             guard let photo else { return }
             Task { await sendPhoto(photo) }
         }
-        .sheet(item: $translation) { item in
+        .sheet(item: $translation, onDismiss: { translationPanelClosed += 1 }) { item in
             TranslationView(text: item.text, replaceDraft: item.draft ? { result in
                 guard draft == item.text else { return false }
                 draft = result
                 return true
             } : nil, showInChat: item.messageID.map { id in
-                { value in displayedTranslations[id] = value }
+                { value in displayedTranslations[id] = InlineTranslation(source: item.text, value: value) }
             })
         }
         .sheet(item: $inventorySheet) { sheet in
@@ -316,28 +324,30 @@ struct ConversationView: View {
                     if let quote = message.replyTo {
                         Label(quote.text, systemImage: "arrowshape.turn.up.left")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(message.isFromMe ? Color.white.opacity(0.88) : Color.secondary)
                             .lineLimit(2)
                     }
                     if message.isUnsent {
-                        Text("Tin nhắn đã thu hồi").italic().foregroundStyle(.secondary)
+                        Text("Tin nhắn đã thu hồi").italic()
                     } else {
                         if !message.text.isEmpty { Text(message.text) }
                         ForEach(message.attachments ?? []) { attachment in
                             attachmentView(attachment, message: message)
                         }
                     }
-                    if let translated = displayedTranslations[message.id] {
+                    if let translation = displayedTranslations[message.id], translation.source == message.text, !message.isUnsent {
                         Divider()
-                        Text(translated).foregroundStyle(.primary)
-                            .accessibilityLabel("Bản dịch: " + translated)
+                        Text(translation.value)
+                            .accessibilityLabel("Bản dịch: " + translation.value)
                     }
                     if let reactions = message.reactions, !reactions.isEmpty {
                         Text(reactions.map(\.emoji).joined(separator: " ")).font(.caption)
                     }
                 }
                 .padding(10)
-                .background(message.isFromMe ? Color.teal.opacity(0.19) : Color(uiColor: .secondarySystemBackground),
+                .foregroundStyle(message.isFromMe ? Color.white : Color.primary)
+                .tint(message.isFromMe ? Color.white : Color.vruBlue)
+                .background(message.isFromMe ? Color.vruBlue : Color(uiColor: .secondarySystemBackground),
                             in: RoundedRectangle(cornerRadius: 14))
                 .contextMenu {
                     if !message.isUnsent && !isRequest && !message.id.hasPrefix("pending:") {
@@ -468,6 +478,53 @@ struct ConversationView: View {
             openURL(url)
         } catch {
             core.issue = "Không mở được liên kết Facebook."
+        }
+    }
+
+    private struct InlineTranslation {
+        let source: String
+        let value: String
+    }
+
+    private struct AutomaticTranslationWork: Equatable {
+        let candidates: [TranslationCandidate]
+        let panelRevision: Int
+    }
+
+    private struct TranslationCandidate: Equatable {
+        let id: String
+        let text: String
+    }
+
+    private var automaticCandidates: [TranslationCandidate] {
+        guard autoIncoming, scenePhase == .active, translation == nil else { return [] }
+        return messages.reversed().lazy.filter {
+            !$0.isFromMe && !$0.isSystem && !$0.isUnsent && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.prefix(20).map { TranslationCandidate(id: $0.id, text: $0.text) }
+    }
+
+    private func translateIncoming() async {
+        guard let code = TranslationAccessCode.read(), !code.isEmpty else { return }
+        for candidate in automaticCandidates {
+            guard !Task.isCancelled else { return }
+            guard automaticAttempts[candidate.id] != candidate.text,
+                  displayedTranslations[candidate.id]?.source != candidate.text else { continue }
+            if NLLanguageRecognizer.dominantLanguage(for: candidate.text) == .vietnamese {
+                automaticAttempts[candidate.id] = candidate.text
+                continue
+            }
+            do {
+                let value = try await VRUTranslation.translate(candidate.text, language: "vi", code: code)
+                try Task.checkCancellation()
+                automaticAttempts[candidate.id] = candidate.text
+                if value.caseInsensitiveCompare(candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame,
+                   displayedTranslations[candidate.id]?.source != candidate.text {
+                    displayedTranslations[candidate.id] = InlineTranslation(source: candidate.text, value: value)
+                }
+            } catch {
+                if !Task.isCancelled { automaticAttempts[candidate.id] = candidate.text }
+                return
+            }
         }
     }
 

@@ -23,7 +23,7 @@ struct InboxView: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .foregroundStyle(filter == item ? Color.white : Color.primary)
-                                .background(filter == item ? Color.teal : Color(uiColor: .secondarySystemBackground), in: Capsule())
+                                .background(filter == item ? Color.vruBlue : Color(uiColor: .secondarySystemBackground), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(filter == item ? [.isSelected] : [])
@@ -59,7 +59,7 @@ struct InboxView: View {
                                     let _: EmptyReply? = try? await core.request("threads.markRead", params: ["threadID": thread.id])
                                 }
                             }
-                            .tint(.teal)
+                            .tint(.vruBlue)
                         } else if filter != .requests {
                             Button("Chưa đọc", systemImage: "envelope.badge") {
                                 Task {
@@ -67,7 +67,7 @@ struct InboxView: View {
                                     catch { core.issue = "Chưa đánh dấu được hội thoại." }
                                 }
                             }
-                            .tint(.teal)
+                            .tint(.vruBlue)
                         }
                     }
                 }
@@ -196,11 +196,11 @@ struct MessengerAvatar: View {
             if let image = phase.image {
                 image.resizable().scaledToFill()
             } else {
-                Circle().fill(.teal.opacity(0.13))
+                Circle().fill(Color.vruBlue.opacity(0.13))
                     .overlay {
                         Text(String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased())
                             .font(.system(size: size * 0.28, weight: .semibold))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(Color.vruBlue)
                     }
             }
         }
@@ -241,7 +241,7 @@ private struct InboxRow: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .foregroundStyle(.white)
-                        .background(.teal, in: Capsule())
+                        .background(Color.vruBlue, in: Capsule())
                         .accessibilityLabel("\(thread.unreadCount) tin chưa đọc")
                 }
             }
@@ -292,7 +292,7 @@ private struct PeopleSearch: View {
                             }
                             Spacer()
                             if selection.contains(where: { $0.id == person.id }) {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal)
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.vruBlue)
                             }
                         }
                     }

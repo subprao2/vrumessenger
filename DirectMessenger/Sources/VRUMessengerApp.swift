@@ -12,6 +12,11 @@ struct VRUMessengerApp: App {
                 Group {
                     if core.state == "loggedOut" {
                         VStack(spacing: 18) {
+                            Image("VRULogo")
+                                .resizable()
+                                .frame(width: 78, height: 78)
+                                .clipShape(.rect(cornerRadius: 20))
+                                .accessibilityHidden(true)
                             Text("Đăng nhập bằng tài khoản Facebook để mở hộp thư Messenger.")
                                 .multilineTextAlignment(.center)
                             Button("Đăng nhập Facebook") { showSignIn = true }
@@ -46,7 +51,7 @@ struct VRUMessengerApp: App {
                     Text(core.issue ?? "")
                 }
             }
-            .tint(Color.teal)
+            .tint(Color.vruBlue)
             .task { core.start() }
             .onChange(of: scenePhase) { _, phase in
                 guard core.state != "starting" else { return }
@@ -54,4 +59,8 @@ struct VRUMessengerApp: App {
             }
         }
     }
+}
+
+extension Color {
+    static let vruBlue = Color(red: 0.035, green: 0.36, blue: 0.86)
 }

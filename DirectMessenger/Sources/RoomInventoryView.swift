@@ -169,13 +169,10 @@ struct RoomInventoryView: View {
                     Button {
                         Task { await work { select(try await service.detail(room.id)) } }
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text([room.code, room.title].filter { !$0.isEmpty }.joined(separator: " · ")).fontWeight(.semibold)
-                            Text([room.area, room.rent, room.specifications].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.footnote).foregroundStyle(.secondary)
-                            RoomAvailability(room: room)
-                        }
+                        RoomInventoryRow(service: service, room: room)
                     }
+                    .buttonStyle(.plain)
+                    .listRowInsets(.init(top: 10, leading: 14, bottom: 10, trailing: 14))
                 }
                 if let nextOffset {
                     Button("Tải thêm phòng") { Task { await work { try await loadPage(offset: nextOffset) } } }
@@ -193,10 +190,10 @@ struct RoomInventoryView: View {
                 reviewingSend = false
             }
             Text(room.title).font(.headline)
-            if !room.code.isEmpty { Text(room.code).foregroundStyle(.teal) }
+            if !room.code.isEmpty { Text(room.code).font(.caption.bold()).foregroundStyle(Color.vruBlue) }
             if historyCode == room.code { Text("Tham chiếu từ lịch sử đăng").font(.footnote).foregroundStyle(.secondary) }
             RoomAvailability(room: room)
-            Text(room.rent).fontWeight(.semibold)
+            Text(room.rent).font(.title3.bold()).foregroundStyle(Color.vruBlue)
             if !room.area.isEmpty { Text(room.area) }
             if !room.specifications.isEmpty { Text(room.specifications) }
         }
@@ -354,13 +351,70 @@ enum RoomSendResult {
     case failed(String)
 }
 
+private struct RoomInventoryRow: View {
+    let service: RoomInventoryService
+    let room: InventoryRoom
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            thumbnail
+                .frame(width: 76, height: 84)
+                .background(Color.vruBlue.opacity(0.08))
+                .clipShape(.rect(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                if !room.code.isEmpty {
+                    Text(room.code)
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(Color.vruBlue)
+                }
+                Text(room.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(2)
+                Text(room.rent)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Color.vruBlue)
+                let subtitle = [room.area, room.specifications].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(2)
+                }
+                RoomAvailability(room: room)
+            }
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var thumbnail: some View {
+        if let photo = room.photos.first {
+            InventoryPhotoView(service: service, roomID: room.id, index: photo.index)
+        } else {
+            Image(systemName: "building.2")
+                .font(.title3)
+                .foregroundStyle(Color.vruBlue)
+        }
+    }
+}
+
 private struct RoomAvailability: View {
     let room: InventoryRoom
     var body: some View {
         Label(room.available == true ? "Còn trống" : room.available == false ? "Không còn trống" : "Chưa rõ tình trạng",
               systemImage: room.available == true ? "checkmark.circle" : "info.circle")
             .font(.footnote)
-            .foregroundStyle(room.available == true ? Color.teal : Color.secondary)
+            .foregroundStyle(room.available == true ? Color(uiColor: UIColor { traits in
+                traits.userInterfaceStyle == .dark ? UIColor.systemGreen : UIColor(red: 0.10, green: 0.43, blue: 0.25, alpha: 1)
+            }) : Color.secondary)
     }
 }
 
