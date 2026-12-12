@@ -6,11 +6,10 @@ struct RoomInventoryView: View {
     let recipient: String
     var reference: MarketplaceRoomReference? = nil
     var resolveReference: (() async throws -> MarketplaceRoomReference?)? = nil
-    let send: (String, InventoryRoom, [Int]) async -> RoomSendResult
+    let send: (String, InventoryRoom, [Int]) -> Bool
 
     @State private var connected = false
     @State private var busy = true
-    @State private var sending = false
     @State private var issue: String?
     @State private var username = ""
     @State private var password = ""
@@ -35,7 +34,6 @@ struct RoomInventoryView: View {
     @State private var roomText = ""
     @State private var language = "vi"
     @State private var reviewingSend = false
-    @State private var albumSent = false
     @State private var confirmSend = false
     @State private var expandedPhoto: InventoryRoom.Photo?
 
@@ -43,7 +41,7 @@ struct RoomInventoryView: View {
         NavigationStack {
             Form {
                 if let issue { Text(issue).foregroundStyle(.red) }
-                if busy || sending { ProgressView(sending ? "Đang gửi…" : "Đang tải…") }
+                if busy { ProgressView("Đang tải…") }
                 if !busy || connected {
                     if !service.signedIn {
                         signIn
@@ -58,16 +56,14 @@ struct RoomInventoryView: View {
                     }
                 }
             }
-            .disabled(sending)
             .navigationTitle(selected == nil && resolveReference == nil && reference == nil ? "Kho phòng" : "Xem căn hộ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Đóng") { dismiss() }.disabled(sending)
+                    Button("Đóng") { dismiss() }
                 }
             }
             .task { await initialize() }
-            .interactiveDismissDisabled(sending)
             .sheet(item: $expandedPhoto) { photo in
                 if let selected {
                     NavigationStack {
@@ -79,7 +75,7 @@ struct RoomInventoryView: View {
                 }
             }
             .confirmationDialog("Gửi vào cuộc trò chuyện với \(recipient)?", isPresented: $confirmSend, titleVisibility: .visible) {
-                Button("Gửi vào hội thoại") { Task { await submitRoom() } }
+                Button("Gửi vào hội thoại", action: submitRoom)
             }
         }
     }
@@ -200,7 +196,7 @@ struct RoomInventoryView: View {
         if !room.photos.isEmpty {
             Section(reviewingSend ? "Ảnh gửi kèm · \(photoSelection.count)/10" : "Ảnh căn hộ") {
                 if reviewingSend {
-                    Button("Bỏ chọn ảnh") { photoSelection = [] }.disabled(albumSent)
+                    Button("Bỏ chọn ảnh") { photoSelection = [] }
                 }
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 10) {
@@ -220,7 +216,7 @@ struct RoomInventoryView: View {
                                     }
                                     .accessibilityLabel(photoSelection.contains(photo.index) ? "Bỏ ảnh \(photo.index + 1)" : "Chọn ảnh \(photo.index + 1)")
                                     .buttonStyle(.plain)
-                                    .disabled(albumSent || (!photoSelection.contains(photo.index) && photoSelection.count >= 10))
+                                    .disabled(!photoSelection.contains(photo.index) && photoSelection.count >= 10)
                                 }
                             }
                         }
@@ -231,17 +227,15 @@ struct RoomInventoryView: View {
         }
         if reviewingSend {
             Section("Gửi cho \(recipient)") {
-                if !albumSent {
-                    Picker("Nội dung theo ngôn ngữ", selection: $language) {
-                        Text("Tiếng Việt").tag("vi")
-                        Text("English").tag("en")
-                        Text("Русский").tag("ru")
-                    }
-                    .onChange(of: language) { _, value in roomText = room.shareText(language: value) }
+                Picker("Nội dung theo ngôn ngữ", selection: $language) {
+                    Text("Tiếng Việt").tag("vi")
+                    Text("English").tag("en")
+                    Text("Русский").tag("ru")
                 }
+                .onChange(of: language) { _, value in roomText = room.shareText(language: value) }
                 TextEditor(text: $roomText).frame(minHeight: 120).accessibilityLabel("Nội dung gửi khách")
-                Button(albumSent ? "Gửi tiếp phần văn bản" : "Gửi phòng", systemImage: "paperplane") { confirmSend = true }
-                    .disabled(roomText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (albumSent || photoSelection.isEmpty))
+                Button("Gửi phòng", systemImage: "paperplane") { confirmSend = true }
+                    .disabled(roomText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photoSelection.isEmpty)
             }
         } else {
             ForEach(["vi", "en", "ru"], id: \.self) { lang in
@@ -318,20 +312,14 @@ struct RoomInventoryView: View {
         photoSelection = Set(room.photos.prefix(10).map(\.index))
         language = "vi"
         roomText = room.shareText(language: "vi")
-        albumSent = false
     }
 
-    private func submitRoom() async {
-        guard let selected, !sending else { return }
-        sending = true
-        defer { sending = false }
-        let result = await send(roomText, selected, albumSent ? [] : photoSelection.sorted())
-        switch result {
-        case .sent: dismiss()
-        case .albumOnly:
-            albumSent = true
-            issue = "Ảnh đã gửi. Văn bản chưa gửi được. Bạn có thể gửi tiếp phần văn bản."
-        case .failed(let message): issue = message
+    private func submitRoom() {
+        guard let selected else { return }
+        if send(roomText, selected, photoSelection.sorted()) {
+            dismiss()
+        } else {
+            issue = "Đang có lượt gửi khác hoặc hội thoại chưa sẵn sàng."
         }
     }
 
@@ -343,12 +331,6 @@ struct RoomInventoryView: View {
         catch is CancellationError {}
         catch { issue = error.localizedDescription }
     }
-}
-
-enum RoomSendResult {
-    case sent
-    case albumOnly
-    case failed(String)
 }
 
 private struct RoomInventoryRow: View {

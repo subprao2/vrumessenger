@@ -20,7 +20,11 @@ struct ConversationView: View {
     @State private var replyTo: Message?
     @State private var editing: Message?
     @State private var translation: TranslationInput?
-    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @AppStorage("translation.autoOutgoing") private var autoOutgoing = false
+    @AppStorage("translation.outgoingLanguage") private var outgoingLanguage = "ru"
+    @State private var translatedDraft: String?
+    @State private var translatingOutgoing = false
     @State private var previewURL: URL?
     @State private var pendingRemoval: Message?
     @State private var pin = ""
@@ -45,6 +49,10 @@ struct ConversationView: View {
 
     private var currentThread: Conversation { core.inbox.first { $0.id == thread.id } ?? thread }
     private var isRequest: Bool { !accepted && !(currentThread.requestList ?? "").isEmpty }
+    private var sendingRoom: Bool { core.roomDeliveries[thread.id]?.isActive == true }
+    private var canSendDraft: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (editing == nil && !selectedPhotos.isEmpty)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -147,13 +155,13 @@ struct ConversationView: View {
                 _ = try? await findRoomReference()
             }
         }
-        .onChange(of: selectedPhoto) { _, photo in
-            guard let photo else { return }
-            Task { await sendPhoto(photo) }
+        .onChange(of: draft) { _, value in
+            if value != translatedDraft { translatedDraft = nil }
         }
         .sheet(item: $translation, onDismiss: { translationPanelClosed += 1 }) { item in
             TranslationView(text: item.text, replaceDraft: item.draft ? { result in
                 guard draft == item.text else { return false }
+                translatedDraft = result
                 draft = result
                 return true
             } : nil, showInChat: item.messageID.map { id in
@@ -164,7 +172,7 @@ struct ConversationView: View {
             RoomInventoryView(service: inventoryService, recipient: currentThread.name,
                               reference: sheet == .marketplace ? roomReference : nil,
                               resolveReference: sheet == .marketplace ? { try await findRoomReference() } : nil,
-                              send: sendRoom)
+                              send: queueRoomSend)
         }
         .sheet(item: $library) { mode in ChatLibrary(core: core, thread: currentThread, mode: mode) }
         .sheet(isPresented: $showPoll) {
@@ -268,12 +276,30 @@ struct ConversationView: View {
                 }
                 .padding([.horizontal, .top], 12)
             }
+            roomDeliveryStatus
+            if translatingOutgoing || autoOutgoing {
+                Label(translatingOutgoing ? "Đang dịch trước khi gửi…" : outgoingTranslationLabel,
+                      systemImage: "translate")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 6)
+            }
+            if !selectedPhotos.isEmpty {
+                HStack {
+                    Label("\(selectedPhotos.count) ảnh đã chọn", systemImage: "photo.on.rectangle")
+                    Spacer()
+                    Button("Bỏ ảnh") { selectedPhotos.removeAll() }
+                        .disabled(working)
+                }
+                .font(.subheadline)
+                .padding([.horizontal, .top], 12)
+            }
             HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    Label("Gửi ảnh", systemImage: "photo.on.rectangle")
+                PhotosPicker(selection: $selectedPhotos, maxSelectionCount: 10, selectionBehavior: .ordered, matching: .images) {
+                    Label("Chọn tối đa 10 ảnh", systemImage: "photo.on.rectangle")
                 }
                 .labelStyle(.iconOnly)
-                .disabled(working || editing != nil || replyTo != nil)
+                .disabled(working || sendingRoom || editing != nil || replyTo != nil)
                 .padding(.bottom, 8)
                 Menu {
                     Button("Gửi tệp hoặc video", systemImage: "paperclip") { showFiles = true }
@@ -284,7 +310,7 @@ struct ConversationView: View {
                     Label("Thêm nội dung", systemImage: "plus.circle")
                         .labelStyle(.iconOnly)
                 }
-                .disabled(working || editing != nil || replyTo != nil)
+                .disabled(working || sendingRoom || editing != nil || replyTo != nil)
                 .padding(.bottom, 8)
                 TextField("Tin nhắn", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
@@ -303,7 +329,7 @@ struct ConversationView: View {
                         .labelStyle(.iconOnly)
                         .font(.title)
                 }
-                .disabled(working || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(working || sendingRoom || !canSendDraft)
             }
             .padding(12)
         }
@@ -331,9 +357,7 @@ struct ConversationView: View {
                         Text("Tin nhắn đã thu hồi").italic()
                     } else {
                         if !message.text.isEmpty { Text(message.text) }
-                        ForEach(message.attachments ?? []) { attachment in
-                            attachmentView(attachment, message: message)
-                        }
+                        messageAttachments(message)
                     }
                     if let translation = displayedTranslations[message.id], translation.source == message.text, !message.isUnsent {
                         Divider()
@@ -395,6 +419,32 @@ struct ConversationView: View {
             }
             .frame(maxWidth: .infinity, alignment: message.isFromMe ? .trailing : .leading)
             .padding(message.isFromMe ? .leading : .trailing, 38)
+        }
+    }
+
+    @ViewBuilder
+    private func messageAttachments(_ message: Message) -> some View {
+        let attachments = message.attachments ?? []
+        let photos = attachments.filter(\.isImage)
+        if photos.count > 1 {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 5) {
+                ForEach(photos) { photo in
+                    inlinePhoto(photo, message: message, height: 100)
+                }
+            }
+            .frame(width: 212)
+        } else if let photo = photos.first {
+            inlinePhoto(photo, message: message, height: 180)
+                .frame(maxWidth: 212)
+        }
+        ForEach(attachments.filter { !$0.isImage }) { item in
+            attachmentView(item, message: message)
+        }
+    }
+
+    private func inlinePhoto(_ item: Attachment, message: Message, height: CGFloat) -> some View {
+        InlineChatPhoto(item: item, messageID: message.id, height: height, core: core) { file in
+            previewURL = file
         }
     }
 
@@ -559,23 +609,61 @@ struct ConversationView: View {
         return reference
     }
 
-    private func sendRoom(_ text: String, room: InventoryRoom, indices: [Int]) async -> RoomSendResult {
-        guard core.state == "connected", !working, !isRequest else {
-            return .failed("Hội thoại chưa sẵn sàng gửi.")
+    @ViewBuilder
+    private var roomDeliveryStatus: some View {
+        if let delivery = core.roomDeliveries[thread.id] {
+            switch delivery {
+            case .active(let message):
+                ProgressView(message)
+                    .font(.caption)
+                    .padding(.top, 8)
+            case .failed(let message, let recoverableText):
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(message).font(.caption).foregroundStyle(.red)
+                    HStack {
+                        if !recoverableText.isEmpty {
+                            Button("Sao chép nội dung") { UIPasteboard.general.string = recoverableText }
+                        }
+                        Spacer()
+                        Button("Đóng") { core.roomDeliveries[thread.id] = nil }
+                    }
+                    .font(.caption)
+                }
+                .padding([.top, .horizontal], 12)
+            }
         }
+    }
+
+    private func queueRoomSend(_ text: String, room: InventoryRoom, indices: [Int]) -> Bool {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !content.isEmpty || !indices.isEmpty else { return .failed("Chọn ảnh hoặc nhập nội dung gửi khách.") }
-        working = true
-        defer { working = false }
+        guard core.state == "connected", let accountID = core.accountID,
+              !working, !sendingRoom, !isRequest, !content.isEmpty || !indices.isEmpty else { return false }
+        core.roomDeliveries[thread.id] = .active("Đang chuẩn bị gửi phòng…")
+        Task { await sendRoom(content, room: room, indices: indices, accountID: accountID) }
+        return true
+    }
+
+    private func validateRoomSession(_ accountID: String) throws {
+        guard core.accountID == accountID, core.state == "connected" else {
+            throw RoomInventoryService.Problem("Kết nối Messenger đã thay đổi trong lúc gửi phòng.")
+        }
+    }
+
+    private func sendRoom(_ content: String, room: InventoryRoom, indices: [Int], accountID: String) async {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: folder) }
         var albumSent = false
+        var preparedText = content
         do {
+            preparedText = try await outgoingText(content)
+            try validateRoomSession(accountID)
             if !indices.isEmpty {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 var paths: [String] = []
                 var total = 0
-                for index in indices {
+                for (position, index) in indices.enumerated() {
+                    try validateRoomSession(accountID)
+                    core.roomDeliveries[thread.id] = .active("Đang chuẩn bị ảnh \(position + 1)/\(indices.count)…")
                     let data = try await inventoryService.photo(roomID: room.id, index: index)
                     guard let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) else {
                         throw RoomInventoryService.Problem("Không đọc được ảnh phòng.")
@@ -588,15 +676,28 @@ struct ConversationView: View {
                     try jpeg.write(to: file, options: .atomic)
                     paths.append(file.path)
                 }
+                try validateRoomSession(accountID)
+                core.roomDeliveries[thread.id] = .active("Đang gửi \(paths.count) ảnh…")
                 try await core.action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
                 albumSent = true
             }
-            if !content.isEmpty {
-                try await core.action("messages.send", params: ["threadID": thread.id, "text": content])
+            try validateRoomSession(accountID)
+            if !preparedText.isEmpty {
+                core.roomDeliveries[thread.id] = .active("Đang gửi thông tin phòng…")
+                try await core.action("messages.send", params: ["threadID": thread.id, "text": preparedText])
             }
-            return .sent
+            if core.accountID == accountID { core.roomDeliveries[thread.id] = nil }
         } catch {
-            return albumSent ? .albumOnly : .failed(error is RoomInventoryService.Problem ? error.localizedDescription : "Chưa xác nhận gửi phòng. Hãy kiểm tra hội thoại trước khi thử lại.")
+            guard core.accountID == accountID else { return }
+            let message: String
+            if albumSent {
+                message = "Album đã được chuyển cho Messenger. Chưa xác nhận phần văn bản. Kiểm tra hội thoại trước khi gửi lại."
+            } else if let problem = error as? RoomInventoryService.Problem {
+                message = problem.localizedDescription
+            } else {
+                message = "Chưa xác nhận gửi phòng. Kiểm tra hội thoại trước khi gửi lại."
+            }
+            core.roomDeliveries[thread.id] = .failed(message: message, recoverableText: preparedText)
         }
     }
 
@@ -692,42 +793,77 @@ struct ConversationView: View {
         }
     }
 
-    private func send() async {
-        let text = draft
-        working = true
-        defer { working = false }
-        var params: [String: Any] = ["threadID": thread.id, "text": text]
-        if let editing { params["messageID"] = editing.id }
-        if let replyTo { params["replyTo"] = replyTo.id }
+    private var outgoingTranslationLabel: String {
+        let language = outgoingLanguage == "en" ? "tiếng Anh" : outgoingLanguage == "vi" ? "tiếng Việt" : "tiếng Nga"
+        return "Tự dịch khi gửi · " + language
+    }
+
+    private func outgoingText(_ text: String, alreadyTranslated: Bool = false) async throws -> String {
+        guard autoOutgoing, !alreadyTranslated, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue != outgoingLanguage else { return text }
+        guard let code = TranslationAccessCode.read(), !code.isEmpty else {
+            throw RoomInventoryService.Problem("Mở công cụ Dịch và dùng mã VRUGram một lần trước khi bật tự dịch khi gửi.")
+        }
+        translatingOutgoing = true
+        defer { translatingOutgoing = false }
         do {
-            let _: EmptyReply = try await core.request(editing == nil ? "messages.send" : "messages.edit", params: params)
-            if draft == text { draft = "" }
-            editing = nil
-            replyTo = nil
+            return try await VRUTranslation.translate(text, language: outgoingLanguage, code: code)
         } catch {
-            core.issue = "Không lưu được tin nhắn. Bản nháp vẫn còn."
+            throw RoomInventoryService.Problem("Chưa dịch được nội dung. Hãy kiểm tra mã VRUGram hoặc thử lại.")
         }
     }
 
-    private func sendPhoto(_ photo: PhotosPickerItem) async {
+    private func send() async {
+        guard !working, !sendingRoom, canSendDraft else { return }
+        let text = draft
+        let photos = selectedPhotos
+        let editID = editing?.id
+        let replyID = replyTo?.id
         working = true
-        defer {
-            working = false
-            selectedPhoto = nil
-        }
+        defer { working = false }
         do {
-            guard let data = try await photo.loadTransferable(type: Data.self),
-                  let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.88) else {
-                core.issue = "Không đọc được ảnh đã chọn."
-                return
+            let outgoing = try await outgoingText(text, alreadyTranslated: translatedDraft == text)
+            if !photos.isEmpty && editID == nil {
+                try await sendPhotos(photos)
+                selectedPhotos.removeAll()
             }
-            let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".jpg")
-            try jpeg.write(to: url, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: url) }
-            let _: EmptyReply = try await core.request("messages.sendMedia", params: ["threadID": thread.id, "path": url.path])
+            if !outgoing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                var params: [String: Any] = ["threadID": thread.id, "text": outgoing]
+                if let editID { params["messageID"] = editID }
+                if let replyID { params["replyTo"] = replyID }
+                try await core.action(editID == nil ? "messages.send" : "messages.edit", params: params)
+            }
+            if draft == text { draft = ""; translatedDraft = nil }
+            editing = nil
+            replyTo = nil
+        } catch let problem as RoomInventoryService.Problem {
+            core.issue = problem.localizedDescription
         } catch {
-            core.issue = "Không gửi được ảnh."
+            core.issue = "Chưa xác nhận gửi. Hãy kiểm tra hội thoại trước khi gửi lại."
         }
+    }
+
+    private func sendPhotos(_ photos: [PhotosPickerItem]) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        var paths: [String] = []
+        var total = 0
+        for (index, photo) in photos.enumerated() {
+            guard let data = try await photo.loadTransferable(type: Data.self),
+                  let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.85) else {
+                throw RoomInventoryService.Problem("Không đọc được ảnh \(index + 1) đã chọn.")
+            }
+            total += jpeg.count
+            guard total <= 25 * 1024 * 1024 else {
+                throw RoomInventoryService.Problem("Tổng ảnh vượt 25 MB. Hãy chọn ít ảnh hơn.")
+            }
+            let url = folder.appending(path: "photo-\(index + 1).jpg")
+            try jpeg.write(to: url, options: .atomic)
+            paths.append(url.path)
+        }
+        try await core.action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
     }
 
     private func perform(_ method: String, params: [String: Any]) {

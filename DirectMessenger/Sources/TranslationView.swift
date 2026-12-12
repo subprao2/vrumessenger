@@ -9,6 +9,8 @@ struct TranslationView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("translation.language") private var language = "vi"
     @AppStorage("translation.autoIncoming") private var autoIncoming = false
+    @AppStorage("translation.autoOutgoing") private var autoOutgoing = false
+    @AppStorage("translation.outgoingLanguage") private var outgoingLanguage = "ru"
     @State private var code = ""
     @State private var input = ""
     @State private var result: String?
@@ -48,6 +50,18 @@ struct TranslationView: View {
                     Toggle("Tự động dịch tin khách", isOn: $autoIncoming)
                 } footer: {
                     Text("Khi bật, tin khách trong đoạn chat đang mở được gửi đến dịch vụ VRUGram để dịch sang tiếng Việt. Dịch tự động dùng mã truy cập đã lưu sau lần dịch thành công.")
+                }
+                Section {
+                    Toggle("Tự động dịch khi gửi", isOn: $autoOutgoing)
+                    if autoOutgoing {
+                        Picker("Ngôn ngữ gửi cho khách", selection: $outgoingLanguage) {
+                            Text("Tiếng Nga").tag("ru")
+                            Text("Tiếng Anh").tag("en")
+                            Text("Tiếng Việt").tag("vi")
+                        }
+                    }
+                } footer: {
+                    Text("Nội dung được dịch qua VRUGram trước khi gửi. Nếu dịch lỗi, bản nháp được giữ lại.")
                 }
                 Button("Dịch") { Task { await translate() } }
                     .disabled(isLoading || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||

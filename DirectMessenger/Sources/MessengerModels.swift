@@ -44,6 +44,15 @@ struct Attachment: Decodable, Identifiable {
     let url: URL?
     let previewURL: URL?
     let filename: String?
+    let mimeType: String?
+    let localPath: String?
+
+    var isImage: Bool {
+        if ["image", "gif", "sticker"].contains(kind) || mimeType?.lowercased().hasPrefix("image/") == true { return true }
+        guard kind == "file", let filename else { return false }
+        let ext = (filename as NSString).pathExtension.lowercased()
+        return ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif"].contains(ext)
+    }
     let title: String?
     let poll: MessengerPoll?
 }

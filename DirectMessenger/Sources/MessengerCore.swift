@@ -1,6 +1,16 @@
 import Combine
 import Foundation
 
+enum RoomDelivery {
+    case active(String)
+    case failed(message: String, recoverableText: String)
+
+    var isActive: Bool {
+        if case .active = self { return true }
+        return false
+    }
+}
+
 @MainActor
 final class MessengerCore: ObservableObject {
     static let shared = MessengerCore()
@@ -10,6 +20,7 @@ final class MessengerCore: ObservableObject {
     @Published private(set) var inbox: [Conversation] = []
     let messageEvents = PassthroughSubject<ConversationEvent, Never>()
     @Published var issue: String?
+    @Published var roomDeliveries: [String: RoomDelivery] = [:]
     private var sequence = 0
     private var replies: [Int: (Data) -> Void] = [:]
     private var started = false
@@ -71,6 +82,7 @@ final class MessengerCore: ObservableObject {
             accountID = state == "loggedOut" ? nil : status.account?.id ?? accountID
             if state == "loggedOut" {
                 inbox = []
+                roomDeliveries = [:]
             }
             if status.error?.isEmpty == false {
                 issue = "Không thể kết nối Messenger. Hãy kiểm tra phiên Facebook rồi thử lại."
