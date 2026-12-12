@@ -17,6 +17,17 @@ struct InboxView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if core.state == "connecting" {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Đang kết nối Messenger")
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(Color(uiColor: .secondarySystemBackground))
+            }
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(InboxFilter.allCases) { item in
@@ -53,7 +64,7 @@ struct InboxView: View {
                     Button {
                         path = thread
                     } label: {
-                        InboxRow(thread: thread)
+                        InboxRow(thread: thread, tags: core.customerNotes[thread.id]?.tags ?? [])
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -178,7 +189,12 @@ struct InboxView: View {
     private var visibleThreads: [Conversation] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return core.inbox.filter { thread in
-            filter.includes(thread) && (filter != .requests || thread.requestList == requestList) && (term.isEmpty || thread.name.localizedStandardContains(term) || thread.snippet.localizedStandardContains(term))
+            guard filter.includes(thread), filter != .requests || thread.requestList == requestList else { return false }
+            if term.isEmpty { return true }
+            let note = core.customerNotes[thread.id]
+            return thread.name.localizedStandardContains(term) || thread.snippet.localizedStandardContains(term)
+                || note?.text.localizedStandardContains(term) == true
+                || note?.tags.contains(where: { $0.localizedStandardContains(term) }) == true
         }.sorted {
             $0.lastActivity == $1.lastActivity ? $0.id < $1.id : $0.lastActivity > $1.lastActivity
         }
@@ -254,6 +270,7 @@ struct MessengerAvatar: View {
 
 private struct InboxRow: View {
     let thread: Conversation
+    let tags: [String]
 
     var body: some View {
         HStack(spacing: 12) {
@@ -266,6 +283,12 @@ private struct InboxRow: View {
                     Text(thread.snippet)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if !tags.isEmpty {
+                    Label(tags.joined(separator: " · "), systemImage: "tag")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.vruBlue)
                         .lineLimit(1)
                 }
             }

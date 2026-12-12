@@ -23,6 +23,8 @@ final class MessengerCore: ObservableObject {
     @Published var roomDeliveries: [String: RoomDelivery] = [:]
     @Published private(set) var profiles: [MessengerProfile] = []
     @Published private(set) var profileID: UUID?
+    @Published private(set) var customerNotes: [String: CustomerNote] = [:]
+    private var customerNotesURL: URL?
     private var sequence = 0
     private(set) var generation: Int64 = 0
     private var replies: [Int: (Data?) -> Void] = [:]
@@ -66,6 +68,10 @@ final class MessengerCore: ObservableObject {
             let previous = replies
             replies.removeAll()
             previous.values.forEach { $0(nil) }
+            let notesURL = directory.appending(path: "customer-notes.json")
+            customerNotes = (try? Data(contentsOf: notesURL))
+                .flatMap { try? JSONDecoder().decode([String: CustomerNote].self, from: $0) } ?? [:]
+            customerNotesURL = notesURL
             profileID = id
             state = "starting"
             accountID = nil
@@ -130,6 +136,15 @@ final class MessengerCore: ObservableObject {
         }
     }
 
+    func saveCustomerNote(_ note: CustomerNote, threadID: String, expectedGeneration: Int64) throws {
+        guard generation == expectedGeneration, let customerNotesURL else { throw Failure.request }
+        var updated = customerNotes
+        updated[threadID] = note.text.isEmpty && note.tags.isEmpty ? nil : note
+        let data = try JSONEncoder().encode(updated)
+        try data.write(to: customerNotesURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        customerNotes = updated
+    }
+
     func currentProxy() -> MessengerProxy? {
         profileID.flatMap { MessengerProxy.read($0) }
     }
@@ -171,6 +186,7 @@ final class MessengerCore: ObservableObject {
         switch header.event {
         case "state":
             guard let status = try? JSONDecoder().decode(Event<Status>.self, from: data).data else { return }
+            let previousState = state
             state = status.state
             accountID = state == "loggedOut" ? nil : status.account?.id ?? accountID
             if state != "loggedOut", let account = status.account,
@@ -187,11 +203,12 @@ final class MessengerCore: ObservableObject {
             if status.error?.isEmpty == false {
                 issue = "Không thể kết nối Messenger. Hãy kiểm tra phiên Facebook rồi thử lại."
             }
-            if state == "connected" {
+            if state == "connected" || (state == "connecting" && previousState == "starting") {
                 let connection = generation
+                let requestedState = state
                 Task {
-                    if let threads: [Conversation] = try? await request("threads.list"),
-                       connection == generation, state != "loggedOut" {
+                    if let threads: [Conversation] = try? await request("threads.list", expectedGeneration: connection),
+                       connection == generation, state == requestedState {
                         inbox = threads
                     }
                 }

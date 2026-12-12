@@ -41,6 +41,8 @@ struct ConversationView: View {
     @State private var showPIN = false
     @State private var working = false
     @State private var library: ChatLibraryMode?
+    @State private var showCustomerNote = false
+    @State private var pinnedMessages: [Message] = []
     @State private var showFiles = false
     @State private var outgoingFile: URL?
     @State private var showFileConfirmation = false
@@ -58,6 +60,17 @@ struct ConversationView: View {
     @State private var translationPanelClosed = 0
 
     private var currentThread: Conversation { core.inbox.first { $0.id == thread.id } ?? thread }
+    private var pinnedIDs: [String] { currentThread.pinnedMessageIDs ?? [] }
+    private var customerNote: CustomerNote { core.customerNotes[thread.id] ?? CustomerNote() }
+    private var pinnedSummary: String {
+        guard let stored = pinnedMessages.first(where: { pinnedIDs.contains($0.id) }) else {
+            return "Xem tin đã ghim"
+        }
+        let message = messages.first { $0.id == stored.id } ?? stored
+        if message.isUnsent { return "Tin nhắn đã thu hồi" }
+        return message.text.isEmpty ? "Tệp đính kèm" : message.text
+    }
+
     private var isRequest: Bool { !accepted && !(currentThread.requestList ?? "").isEmpty }
     private var sendingRoom: Bool { core.roomDeliveries[thread.id]?.isActive == true }
     private var canSendDraft: Bool {
@@ -123,22 +136,44 @@ struct ConversationView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar { chatToolbar }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if currentThread.isMarketplace {
-                Button {
-                    inventorySheet = .marketplace
-                } label: {
-                    HStack {
-                        Label(roomReference.map { "Mã căn · " + $0.code } ?? "Xem căn khách đang hỏi", systemImage: "house")
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption)
+            VStack(spacing: 0) {
+                if !pinnedIDs.isEmpty {
+                    Button {
+                        composerFocused = false
+                        library = .pinned
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "pin.fill")
+                                .foregroundStyle(Color.vruBlue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Tin đã ghim (\(pinnedIDs.count))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.vruBlue)
+                                Text(pinnedSummary)
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial)
+                        .contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.vruBlue)
+                marketplaceBanner
+            }
+        }
+        .task(id: pinnedIDs) {
+            guard !pinnedIDs.isEmpty else {
+                pinnedMessages = []
+                return
+            }
+            if let page: MessagePage = try? await request("messages.pinned", params: ["threadID": thread.id]),
+               !Task.isCancelled {
+                pinnedMessages = page.messages ?? []
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -188,6 +223,11 @@ struct ConversationView: View {
                               reference: sheet == .marketplace ? roomReference : nil,
                               resolveReference: sheet == .marketplace ? { try await findRoomReference() } : nil,
                               send: queueRoomSend)
+        }
+        .sheet(isPresented: $showCustomerNote) {
+            CustomerNoteEditor(customer: currentThread.name, note: customerNote) { note in
+                try core.saveCustomerNote(note, threadID: thread.id, expectedGeneration: sessionGeneration)
+            }
         }
         .sheet(item: $library) { mode in ChatLibrary(core: core, thread: currentThread, mode: mode) }
         .sheet(isPresented: $showPoll) {
@@ -241,12 +281,34 @@ struct ConversationView: View {
         }
     }
 
+    @ViewBuilder
+    private var marketplaceBanner: some View {
+        if currentThread.isMarketplace {
+            Button {
+                inventorySheet = .marketplace
+            } label: {
+                HStack {
+                    Label(roomReference.map { "Mã căn · " + $0.code } ?? "Xem căn khách đang hỏi", systemImage: "house")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.regularMaterial)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.vruBlue)
+        }
+    }
+
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button("Tìm trong đoạn chat", systemImage: "magnifyingglass") { library = .search }
                 Button("Tin đã ghim", systemImage: "pin") { library = .pinned }
+                Button("Ghi chú và thẻ khách", systemImage: "note.text") { showCustomerNote = true }
                 Button("Ảnh và tệp", systemImage: "photo.on.rectangle") { library = .media }
                 if currentThread.isGroup {
                     Button("Thành viên", systemImage: "person.2") { library = .members }
