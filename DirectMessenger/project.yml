@@ -1,0 +1,21 @@
+name: VRUMessenger
+options:
+  deploymentTarget:
+    iOS: '18.5'
+targets:
+  VRUMessenger:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.subprao2.vrumessenger.direct
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: VRUMessenger
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 0.1.0
+        SWIFT_VERSION: 5.0
+        SWIFT_OBJC_BRIDGING_HEADER: Core/build/libmmcore.h
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/Core/build"
+        OTHER_LDFLAGS: "$(inherited) -lmmcore -lresolv -framework Security -framework CoreFoundation"
