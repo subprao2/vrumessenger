@@ -67,7 +67,7 @@ func (c *Core) lookUpAllNames() {
 }
 
 // forgetNameLookup lets the person be looked up again right away (the lookup couldn't run).
-func forgetNameLookup(userID string) {
+func (c *Core) forgetNameLookup(userID string) {
 	c.nameLookupLock.Lock()
 	delete(c.nameLookups, userID)
 	c.nameLookupLock.Unlock()
@@ -80,16 +80,16 @@ func (c *Core) lookUpName(userID string) {
 	}
 	cli := c.client()
 	if cli == nil {
-		forgetNameLookup(userID)
+		c.forgetNameLookup(userID)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(c.lifetime, 30*time.Second)
 	defer cancel()
 	resp, err := cli.ExecuteTasks(ctx, &socket.GetContactsFullTask{ContactID: key})
 	if err != nil || resp == nil {
 		c.log.Warn().Err(err).Str("user_id", userID).Msg("Couldn't look up a name")
 		// E.g. not connected yet: the chat's next update tries again.
-		forgetNameLookup(userID)
+		c.forgetNameLookup(userID)
 		return
 	}
 	// Saves the contact like any sync.
