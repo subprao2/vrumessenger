@@ -5,6 +5,10 @@ struct VRUMessengerApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var core = MessengerCore.shared
     @State private var showSignIn = false
+    @State private var showAccounts = false
+    @State private var pendingAccountSignIn = false
+    @State private var addingAccount = false
+    @State private var signInProxy: MessengerProxy?
 
     var body: some Scene {
         WindowGroup {
@@ -19,26 +23,51 @@ struct VRUMessengerApp: App {
                                 .accessibilityHidden(true)
                             Text("Đăng nhập bằng tài khoản Facebook để mở hộp thư Messenger.")
                                 .multilineTextAlignment(.center)
-                            Button("Đăng nhập Facebook") { showSignIn = true }
+                            Button("Đăng nhập Facebook") {
+                                let proxy = core.currentProxy()
+                                if proxy == nil, core.profiles.first(where: { $0.id == core.profileID })?.proxyEnabled == true {
+                                    core.issue = "Không đọc được proxy của tài khoản từ Keychain."
+                                    return
+                                }
+                                addingAccount = false
+                                signInProxy = proxy
+                                showSignIn = true
+                            }
                                 .buttonStyle(.borderedProminent)
+                            Button("Tài khoản và proxy") { showAccounts = true }
                         }
                         .padding()
                     } else if core.state == "starting" || (core.state == "connecting" && core.inbox.isEmpty) {
-                        ProgressView("Đang kết nối Messenger")
+                        VStack(spacing: 16) {
+                            ProgressView("Đang kết nối Messenger")
+                            Button("Tài khoản và proxy") { showAccounts = true }
+                        }
                     } else {
-                        InboxView(core: core)
+                        InboxView(core: core, showAccounts: { showAccounts = true }).id(core.profileID)
                     }
                 }
                 .navigationTitle(core.state == "loggedOut" ? "VRUMessenger" : "Hộp thư")
                 .navigationBarTitleDisplayMode(.inline)
+                .sheet(isPresented: $showAccounts, onDismiss: {
+                    if pendingAccountSignIn {
+                        pendingAccountSignIn = false
+                        showSignIn = true
+                    }
+                }) {
+                    MessengerAccountsView(core: core) { proxy in
+                        addingAccount = true
+                        signInProxy = proxy
+                        pendingAccountSignIn = true
+                        showAccounts = false
+                    }
+                }
                 .sheet(isPresented: $showSignIn) {
                     NavigationStack {
-                        FacebookSignIn { cookies in
+                        FacebookSignIn(proxy: signInProxy) { cookies in
                             showSignIn = false
-                            Task {
-                                do { let _: EmptyReply = try await core.request("login", params: ["cookies": cookies]) }
-                                catch { core.issue = "Phiên đăng nhập Facebook chưa được Messenger chấp nhận." }
-                            }
+                            let proxy = signInProxy
+                            let adding = addingAccount
+                            Task { await core.login(cookies, proxy: proxy, adding: adding) }
                         }
                         .navigationTitle("Đăng nhập Facebook")
                         .navigationBarTitleDisplayMode(.inline)

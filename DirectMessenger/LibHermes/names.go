@@ -3,7 +3,6 @@ package libhermes
 import (
 	"context"
 	"strconv"
-	"sync"
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -15,20 +14,13 @@ import (
 // before its people's contact rows, so it would be "Unknown" until opened. Such people are
 // looked up with GetContactsFullTask as soon as their chat is sent to the app.
 
-var (
-	nameLookupLock sync.Mutex
-	// When each person was last looked up, so a name Messenger doesn't give isn't asked for
-	// over and over.
-	nameLookups = map[string]time.Time{}
-)
-
 const nameLookupRetry = 10 * time.Minute
 
 // forgetNameLookups drops who was looked up (at logout).
-func forgetNameLookups() {
-	nameLookupLock.Lock()
-	nameLookups = map[string]time.Time{}
-	nameLookupLock.Unlock()
+func (c *Core) forgetNameLookups() {
+	c.nameLookupLock.Lock()
+	c.nameLookups = map[string]time.Time{}
+	c.nameLookupLock.Unlock()
 }
 
 // lookUpNames asks for the names (and avatars) of the chat's people who lack one. This covers
@@ -38,7 +30,7 @@ func forgetNameLookups() {
 func (c *Core) lookUpNames(t *threadRow, conv apiConversation) {
 	self := c.selfID()
 	var ids []string
-	nameLookupLock.Lock()
+	c.nameLookupLock.Lock()
 	for _, p := range conv.Participants {
 		if p.ID == self || p.ID == "" {
 			continue
@@ -48,13 +40,13 @@ func (c *Core) lookUpNames(t *threadRow, conv apiConversation) {
 		if p.Name != "" && p.AvatarURL != "" {
 			continue
 		}
-		if last, ok := nameLookups[p.ID]; ok && time.Since(last) < nameLookupRetry {
+		if last, ok := c.nameLookups[p.ID]; ok && time.Since(last) < nameLookupRetry {
 			continue
 		}
-		nameLookups[p.ID] = time.Now()
+		c.nameLookups[p.ID] = time.Now()
 		ids = append(ids, p.ID)
 	}
-	nameLookupLock.Unlock()
+	c.nameLookupLock.Unlock()
 	if len(ids) == 0 {
 		return
 	}
@@ -76,9 +68,9 @@ func (c *Core) lookUpAllNames() {
 
 // forgetNameLookup lets the person be looked up again right away (the lookup couldn't run).
 func forgetNameLookup(userID string) {
-	nameLookupLock.Lock()
-	delete(nameLookups, userID)
-	nameLookupLock.Unlock()
+	c.nameLookupLock.Lock()
+	delete(c.nameLookups, userID)
+	c.nameLookupLock.Unlock()
 }
 
 func (c *Core) lookUpName(userID string) {

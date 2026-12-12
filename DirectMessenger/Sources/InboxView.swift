@@ -2,6 +2,7 @@ import SwiftUI
 
 struct InboxView: View {
     @ObservedObject var core: MessengerCore
+    let showAccounts: () -> Void
     @State private var query = ""
     @State private var filter: InboxFilter = .all
     @State private var path: Conversation?
@@ -9,6 +10,10 @@ struct InboxView: View {
     @State private var confirmSignOut = false
     @State private var loadingMore = false
     @State private var requestList = "mayKnow"
+
+    private var activeAccountName: String {
+        core.profiles.first(where: { $0.id == core.profileID })?.name ?? "Tài khoản Facebook"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -98,9 +103,46 @@ struct InboxView: View {
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm trong hộp thư")
         .navigationDestination(item: $path) { thread in
-            ConversationView(thread: thread, core: core)
+            ConversationView(thread: thread, core: core, sessionGeneration: core.generation)
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Menu {
+                    ForEach(core.profiles) { profile in
+                        Button {
+                            guard profile.id != core.profileID else { return }
+                            core.activate(profile.id)
+                        } label: {
+                            if profile.id == core.profileID {
+                                Label(profile.name, systemImage: "checkmark")
+                            } else {
+                                Text(profile.name)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Quản lý tài khoản và proxy", systemImage: "person.2") { showAccounts() }
+                } label: {
+                    VStack(spacing: 2) {
+                        Text("Hộp thư")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        HStack(spacing: 4) {
+                            Text(activeAccountName)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.vruBlue)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Đổi tài khoản")
+                .accessibilityValue(activeAccountName)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Tin nhắn mới", systemImage: "square.and.pencil") { showPeople = true }
             }
@@ -113,7 +155,7 @@ struct InboxView: View {
                         confirmSignOut = true
                     }
                 } label: {
-                    Label("Tài khoản", systemImage: "person.crop.circle")
+                    Label("Tùy chọn hộp thư", systemImage: "ellipsis.circle")
                 }
             }
         }

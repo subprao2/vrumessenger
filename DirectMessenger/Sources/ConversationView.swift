@@ -8,6 +8,15 @@ struct ConversationView: View {
     @Environment(\.openURL) private var openURL
     let thread: Conversation
     @ObservedObject var core: MessengerCore
+    let sessionGeneration: Int64
+
+    private func request<T: Decodable>(_ method: String, params: [String: Any]) async throws -> T {
+        try await core.request(method, params: params, expectedGeneration: sessionGeneration)
+    }
+
+    private func action(_ method: String, params: [String: Any]) async throws {
+        try await core.action(method, params: params, expectedGeneration: sessionGeneration)
+    }
 
     @State private var timeline = ConversationTimeline()
     @State private var isLoadingHistory = true
@@ -17,6 +26,7 @@ struct ConversationView: View {
 
     private var messages: [Message] { timeline.messages }
     @State private var draft = ""
+    @FocusState private var composerFocused: Bool
     @State private var replyTo: Message?
     @State private var editing: Message?
     @State private var translation: TranslationInput?
@@ -78,6 +88,11 @@ struct ConversationView: View {
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded {
+                composerFocused = false
+            })
             .overlay {
                 if messages.isEmpty {
                     if isLoadingHistory || isBackfilling {
@@ -147,7 +162,7 @@ struct ConversationView: View {
             await updateMessages(fromServer: false)
             await updateMessages(fromServer: true)
             if thread.unreadCount > 0 && !isRequest {
-                let _: EmptyReply? = try? await core.request("threads.markRead", params: ["threadID": thread.id])
+                let _: EmptyReply? = try? await request("threads.markRead", params: ["threadID": thread.id])
             }
         }
         .task(id: core.accountID) {
@@ -178,7 +193,7 @@ struct ConversationView: View {
         .sheet(isPresented: $showPoll) {
             PollComposer { question, options in
                 do {
-                    try await core.action("polls.create", params: ["threadID": thread.id, "text": question, "options": options])
+                    try await action("polls.create", params: ["threadID": thread.id, "text": question, "options": options])
                     return true
                 } catch { return false }
             }
@@ -313,6 +328,7 @@ struct ConversationView: View {
                 .disabled(working || sendingRoom || editing != nil || replyTo != nil)
                 .padding(.bottom, 8)
                 TextField("Tin nhắn", text: $draft, axis: .vertical)
+                    .focused($composerFocused)
                     .lineLimit(1...5)
                     .padding(10)
                     .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 16))
@@ -458,7 +474,7 @@ struct ConversationView: View {
             Button {
                 Task {
                     do {
-                        let file: DownloadedFile = try await core.request("media.download", params: ["messageID": message.id, "attachmentID": item.id])
+                        let file: DownloadedFile = try await request("media.download", params: ["messageID": message.id, "attachmentID": item.id])
                         previewURL = URL(fileURLWithPath: file.path)
                     } catch {
                         core.issue = "Không tải được tệp đính kèm."
@@ -509,7 +525,7 @@ struct ConversationView: View {
         working = true
         defer { working = false }
         do {
-            try await core.action("requests.accept", params: ["threadID": thread.id])
+            try await action("requests.accept", params: ["threadID": thread.id])
             accepted = true
         } catch {
             core.issue = "Chưa chấp nhận được tin nhắn."
@@ -518,7 +534,7 @@ struct ConversationView: View {
 
     private func openFacebook(listing: Bool) async {
         do {
-            let address: BrowserAddress = try await core.request(listing ? "threads.marketplaceListing" : "threads.browserPath", params: ["threadID": thread.id])
+            let address: BrowserAddress = try await request(listing ? "threads.marketplaceListing" : "threads.browserPath", params: ["threadID": thread.id])
             let target = listing ? address.url : address.path.map { "https://www.facebook.com" + $0 }
             guard let target, let url = URL(string: target), url.scheme == "https",
                   let host = url.host?.lowercased(), host == "facebook.com" || host.hasSuffix(".facebook.com") else {
@@ -590,7 +606,7 @@ struct ConversationView: View {
 
     private func findRoomReference() async throws -> MarketplaceRoomReference? {
         guard let accountID = core.accountID else { return nil }
-        let address: BrowserAddress? = try? await core.request("threads.browserPath", params: ["threadID": thread.id])
+        let address: BrowserAddress? = try? await request("threads.browserPath", params: ["threadID": thread.id])
         let path: String? = address?.path
         let browserID = path.flatMap { $0.split(separator: "/").last.map { String($0) } }
         let ids = Set<String>([thread.id, browserID].compactMap { value in
@@ -644,7 +660,7 @@ struct ConversationView: View {
     }
 
     private func validateRoomSession(_ accountID: String) throws {
-        guard core.accountID == accountID, core.state == "connected" else {
+        guard core.generation == sessionGeneration, core.accountID == accountID, core.state == "connected" else {
             throw RoomInventoryService.Problem("Kết nối Messenger đã thay đổi trong lúc gửi phòng.")
         }
     }
@@ -678,17 +694,17 @@ struct ConversationView: View {
                 }
                 try validateRoomSession(accountID)
                 core.roomDeliveries[thread.id] = .active("Đang gửi \(paths.count) ảnh…")
-                try await core.action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
+                try await action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
                 albumSent = true
             }
             try validateRoomSession(accountID)
             if !preparedText.isEmpty {
                 core.roomDeliveries[thread.id] = .active("Đang gửi thông tin phòng…")
-                try await core.action("messages.send", params: ["threadID": thread.id, "text": preparedText])
+                try await action("messages.send", params: ["threadID": thread.id, "text": preparedText])
             }
-            if core.accountID == accountID { core.roomDeliveries[thread.id] = nil }
+            if core.generation == sessionGeneration, core.accountID == accountID { core.roomDeliveries[thread.id] = nil }
         } catch {
-            guard core.accountID == accountID else { return }
+            guard core.generation == sessionGeneration, core.accountID == accountID else { return }
             let message: String
             if albumSent {
                 message = "Album đã được chuyển cho Messenger. Chưa xác nhận phần văn bản. Kiểm tra hội thoại trước khi gửi lại."
@@ -720,7 +736,7 @@ struct ConversationView: View {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let local = folder.appending(path: url.lastPathComponent)
             try FileManager.default.copyItem(at: url, to: local)
-            try await core.action("messages.sendMedia", params: ["threadID": thread.id, "path": local.path])
+            try await action("messages.sendMedia", params: ["threadID": thread.id, "path": local.path])
         } catch {
             core.issue = "Chưa gửi được tệp."
         }
@@ -751,7 +767,7 @@ struct ConversationView: View {
         defer { if fromServer { isLoadingHistory = false } }
         let method = fromServer ? "messages.list" : "messages.stored"
         do {
-            let page: MessagePage = try await core.request(method, params: ["threadID": thread.id, "limit": max(messages.count, 100)])
+            let page: MessagePage = try await request(method, params: ["threadID": thread.id, "limit": max(messages.count, 100)])
             try Task.checkCancellation()
             timeline.mergeStored(page.messages ?? [])
             if fromServer { hasOlderMessages = page.hasMore ?? false }
@@ -765,7 +781,7 @@ struct ConversationView: View {
         working = true
         defer { working = false }
         do {
-            let page: MessagePage = try await core.request("messages.list", params: ["threadID": thread.id, "before": first.timestamp, "limit": 50])
+            let page: MessagePage = try await request("messages.list", params: ["threadID": thread.id, "before": first.timestamp, "limit": 50])
             timeline.mergeStored(page.messages ?? [])
             hasOlderMessages = page.hasMore ?? false
         } catch {
@@ -781,12 +797,12 @@ struct ConversationView: View {
         working = true
         defer { working = false }
         do {
-            let status: HistoryStatus = try await core.request("history.restore", params: ["pin": pin])
+            let status: HistoryStatus = try await request("history.restore", params: ["pin": pin])
             guard status.ready else {
                 core.issue = "Chưa khôi phục được lịch sử mã hóa."
                 return
             }
-            let _: HistoryPage = try await core.request("history.fetch", params: ["threadID": thread.id, "limit": 50])
+            let _: HistoryPage = try await request("history.fetch", params: ["threadID": thread.id, "limit": 50])
             await updateMessages(fromServer: false)
         } catch {
             core.issue = "Không khôi phục được tin nhắn cũ. Hãy kiểm tra mã PIN Messenger."
@@ -831,7 +847,7 @@ struct ConversationView: View {
                 var params: [String: Any] = ["threadID": thread.id, "text": outgoing]
                 if let editID { params["messageID"] = editID }
                 if let replyID { params["replyTo"] = replyID }
-                try await core.action(editID == nil ? "messages.send" : "messages.edit", params: params)
+                try await action(editID == nil ? "messages.send" : "messages.edit", params: params)
             }
             if draft == text { draft = ""; translatedDraft = nil }
             editing = nil
@@ -863,13 +879,13 @@ struct ConversationView: View {
             try jpeg.write(to: url, options: .atomic)
             paths.append(url.path)
         }
-        try await core.action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
+        try await action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
     }
 
     private func perform(_ method: String, params: [String: Any]) {
         Task {
             do {
-                let _: EmptyReply = try await core.request(method, params: params.merging(["threadID": thread.id]) { value, _ in value })
+                let _: EmptyReply = try await request(method, params: params.merging(["threadID": thread.id]) { value, _ in value })
             } catch {
                 core.issue = "Messenger chưa thực hiện được thao tác này."
             }

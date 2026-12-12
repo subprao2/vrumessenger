@@ -21,51 +21,144 @@ final class MessengerCore: ObservableObject {
     let messageEvents = PassthroughSubject<ConversationEvent, Never>()
     @Published var issue: String?
     @Published var roomDeliveries: [String: RoomDelivery] = [:]
+    @Published private(set) var profiles: [MessengerProfile] = []
+    @Published private(set) var profileID: UUID?
     private var sequence = 0
-    private var replies: [Int: (Data) -> Void] = [:]
-    private var started = false
+    private(set) var generation: Int64 = 0
+    private var replies: [Int: (Data?) -> Void] = [:]
 
     private init() {}
 
     func start() {
-        guard !started else { return }
-        started = true
+        guard profileID == nil else { return }
+        if let saved = UserDefaults.standard.data(forKey: "messenger.profiles"),
+           let decoded = try? JSONDecoder().decode([MessengerProfile].self, from: saved) {
+            profiles = decoded
+        }
+        if profiles.isEmpty {
+            profiles = [.init(id: UUID(), name: "Tài khoản Facebook", legacy: true)]
+        }
+        let saved = UserDefaults.standard.string(forKey: "messenger.activeProfile")
+        if let active = profiles.first(where: { $0.id.uuidString == saved }) ?? profiles.first {
+            activate(active.id)
+        }
+    }
+
+    func activate(_ id: UUID, resumeSession: Bool = true) {
+        guard let profile = profiles.first(where: { $0.id == id }) else { return }
         do {
-            var directory = URL.applicationSupportDirectory.appending(path: "VRUMessenger", directoryHint: .isDirectory)
+            let base = URL.applicationSupportDirectory.appending(path: "VRUMessenger", directoryHint: .isDirectory)
+            var directory = profile.legacy ? base : base.appending(path: "Accounts").appending(path: id.uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
+            let savedProxy = MessengerProxy.read(id)
+            guard profile.proxyEnabled != true || savedProxy != nil else {
+                if profileID == nil { state = "loggedOut" }
+                issue = "Không đọc được proxy của tài khoản từ Keychain."
+                return
+            }
+            let proxy = savedProxy?.url.absoluteString ?? ""
+            generation += 1
+            let next = generation
+            let previous = replies
+            replies.removeAll()
+            previous.values.forEach { $0(nil) }
+            profileID = id
+            state = "starting"
+            accountID = nil
+            inbox = []
+            roomDeliveries = [:]
+            issue = nil
+            saveProfiles()
             directory.path.withCString { path in
-                MMStart(UnsafeMutablePointer(mutating: path)) { raw in
-                    guard let raw else { return }
-                    let data = Data(String(cString: raw).utf8)
-                    Task { @MainActor in MessengerCore.shared.receive(data) }
+                proxy.withCString { address in
+                    MMStart(UnsafeMutablePointer(mutating: path), UnsafeMutablePointer(mutating: address), next, resumeSession ? 1 : 0) { generation, raw in
+                        guard let raw else { return }
+                        let data = Data(String(cString: raw).utf8)
+                        Task { @MainActor in
+                            let core = MessengerCore.shared
+                            if core.generation == generation { core.receive(data) }
+                        }
+                    }
                 }
             }
         } catch {
-            issue = "Không tạo được kho lưu trữ trên thiết bị."
+            if profileID == nil { state = "loggedOut" }
+            issue = "Không tạo được kho lưu trữ cho tài khoản này."
         }
     }
 
-    func request<T: Decodable>(_ method: String, params: [String: Any] = [:]) async throws -> T {
+    func updateProxy(_ proxy: MessengerProxy?, for id: UUID) -> Bool {
+        guard let index = profiles.firstIndex(where: { $0.id == id }),
+              MessengerProxy.save(proxy, for: id) else { return false }
+        profiles[index].proxyEnabled = proxy != nil
+        saveProfiles()
+        if profileID == id { activate(id) }
+        return true
+    }
+
+    func login(_ cookies: [String: String], proxy: MessengerProxy?, adding: Bool) async {
+        guard let user = cookies["c_user"] else { return }
+        var profile = profiles.first { $0.facebookID == user }
+            ?? profiles.first { !adding && $0.id == profileID && $0.facebookID == nil }
+            ?? MessengerProfile(id: UUID(), facebookID: user, name: "Facebook \(user)")
+        if adding || profileID != profile.id {
+            guard MessengerProxy.save(proxy, for: profile.id) else {
+                issue = "Không lưu được proxy vào Keychain."
+                return
+            }
+            profile.proxyEnabled = proxy != nil
+        }
+        if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+            profiles[index] = profile
+        } else {
+            profiles.append(profile)
+        }
+        if profileID != profile.id || adding {
+            let previous = generation
+            activate(profile.id, resumeSession: false)
+            guard generation != previous, profileID == profile.id else { return }
+        }
+        let target = generation
+        do {
+            try await action("login", params: ["cookies": cookies])
+        } catch {
+            if generation == target { issue = "Phiên đăng nhập Facebook chưa được Messenger chấp nhận." }
+        }
+    }
+
+    func currentProxy() -> MessengerProxy? {
+        profileID.flatMap { MessengerProxy.read($0) }
+    }
+
+    private func saveProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) { UserDefaults.standard.set(data, forKey: "messenger.profiles") }
+        UserDefaults.standard.set(profileID?.uuidString, forKey: "messenger.activeProfile")
+    }
+
+    func request<T: Decodable>(_ method: String, params: [String: Any] = [:], expectedGeneration: Int64? = nil) async throws -> T {
+        guard expectedGeneration == nil || expectedGeneration == generation else { throw Failure.request }
         sequence += 1
         let id = sequence
         let data = try JSONSerialization.data(withJSONObject: ["id": id, "method": method, "params": params])
         return try await withCheckedThrowingContinuation { continuation in
             replies[id] = { data in
                 do {
+                    guard let data else { throw Failure.request }
                     let reply = try JSONDecoder().decode(Reply<T>.self, from: data)
-                    guard let result = reply.result else {
-                        throw Failure.request
-                    }
+                    guard let result = reply.result else { throw Failure.request }
                     continuation.resume(returning: result)
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
-            String(decoding: data, as: UTF8.self).withCString { MMRequest(UnsafeMutablePointer(mutating: $0)) }
+            let accepted = String(decoding: data, as: UTF8.self).withCString {
+                MMRequest(generation, UnsafeMutablePointer(mutating: $0))
+            }
+            if accepted == 0 { replies.removeValue(forKey: id)?(nil) }
         }
     }
 
@@ -80,6 +173,13 @@ final class MessengerCore: ObservableObject {
             guard let status = try? JSONDecoder().decode(Event<Status>.self, from: data).data else { return }
             state = status.state
             accountID = state == "loggedOut" ? nil : status.account?.id ?? accountID
+            if state != "loggedOut", let account = status.account,
+               let index = profiles.firstIndex(where: { $0.id == profileID }),
+               profiles[index].facebookID != account.id || profiles[index].name != account.name {
+                profiles[index].facebookID = account.id
+                profiles[index].name = account.name
+                saveProfiles()
+            }
             if state == "loggedOut" {
                 inbox = []
                 roomDeliveries = [:]
@@ -88,8 +188,10 @@ final class MessengerCore: ObservableObject {
                 issue = "Không thể kết nối Messenger. Hãy kiểm tra phiên Facebook rồi thử lại."
             }
             if state == "connected" {
+                let connection = generation
                 Task {
-                    if let threads: [Conversation] = try? await request("threads.list"), state != "loggedOut" {
+                    if let threads: [Conversation] = try? await request("threads.list"),
+                       connection == generation, state != "loggedOut" {
                         inbox = threads
                     }
                 }
@@ -124,17 +226,18 @@ final class MessengerCore: ObservableObject {
         }
     }
 
-    func action(_ method: String, params: [String: Any] = [:]) async throws {
-        let _: EmptyReply = try await request(method, params: params)
+    func action(_ method: String, params: [String: Any] = [:], expectedGeneration: Int64? = nil) async throws {
+        let _: EmptyReply = try await request(method, params: params, expectedGeneration: expectedGeneration)
     }
 
     func refreshInbox() async {
+        let connection = generation
         do {
             let _: EmptyReply = try await request("threads.refresh")
             let threads: [Conversation] = try await request("threads.list")
-            if state != "loggedOut" { inbox = threads }
+            if connection == generation && state != "loggedOut" { inbox = threads }
         } catch {
-            issue = "Chưa cập nhật được hộp thư."
+            if connection == generation { issue = "Chưa cập nhật được hộp thư." }
         }
     }
 
@@ -156,7 +259,7 @@ final class MessengerCore: ObservableObject {
     }
 
     private struct Status: Decodable {
-        struct Account: Decodable { let id: String }
+        struct Account: Decodable { let id: String; let name: String }
         let account: Account?
         let state: String
         let error: String?

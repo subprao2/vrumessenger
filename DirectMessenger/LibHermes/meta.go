@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -24,35 +23,30 @@ func id64(v int64) string { return strconv.FormatInt(v, 10) }
 
 // Some threads exist under a Facebook thread key and a WhatsApp-style JID. Everything is
 // stored under the JID once a mapping is known.
-var (
-	threadMapLock sync.Mutex
-	threadMap     = map[int64]string{}
-)
-
 func (c *Core) setThreadMapping(fbKey int64, jidUser int64) {
-	threadMapLock.Lock()
-	threadMap[fbKey] = id64(jidUser)
-	threadMapLock.Unlock()
+	c.threadMapLock.Lock()
+	c.threadMap[fbKey] = id64(jidUser)
+	c.threadMapLock.Unlock()
 	c.store.Set(kvThreadMap+id64(fbKey), id64(jidUser))
 }
 
 // forgetThreadMappings drops the cached mappings (at logout: they belong to the account).
-func forgetThreadMappings() {
-	threadMapLock.Lock()
-	threadMap = map[int64]string{}
-	threadMapLock.Unlock()
+func (c *Core) forgetThreadMappings() {
+	c.threadMapLock.Lock()
+	c.threadMap = map[int64]string{}
+	c.threadMapLock.Unlock()
 }
 
 // threadID is the ID a Facebook thread key is stored under.
 func (c *Core) threadID(fbKey int64) string {
-	threadMapLock.Lock()
-	defer threadMapLock.Unlock()
-	if id, ok := threadMap[fbKey]; ok {
+	c.threadMapLock.Lock()
+	defer c.threadMapLock.Unlock()
+	if id, ok := c.threadMap[fbKey]; ok {
 		return id
 	}
 	key := id64(fbKey)
 	if id := c.store.Get(kvThreadMap + key); id != "" {
-		threadMap[fbKey] = id
+		c.threadMap[fbKey] = id
 		return id
 	}
 	return key

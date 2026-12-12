@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 
 struct FacebookSignIn: UIViewRepresentable {
+    var proxy: MessengerProxy? = nil
     let connect: ([String: String]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(connect: connect) }
@@ -9,6 +10,9 @@ struct FacebookSignIn: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        if let proxy = proxy?.configuration {
+            configuration.websiteDataStore.proxyConfigurations = [proxy]
+        }
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.load(URLRequest(url: URL(string: "https://www.facebook.com/login/")!))

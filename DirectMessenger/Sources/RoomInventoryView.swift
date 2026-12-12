@@ -390,13 +390,32 @@ private struct RoomInventoryRow: View {
 
 private struct RoomAvailability: View {
     let room: InventoryRoom
+
     var body: some View {
-        Label(room.available == true ? "Còn trống" : room.available == false ? "Không còn trống" : "Chưa rõ tình trạng",
-              systemImage: room.available == true ? "checkmark.circle" : "info.circle")
-            .font(.footnote)
-            .foregroundStyle(room.available == true ? Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark ? UIColor.systemGreen : UIColor(red: 0.10, green: 0.43, blue: 0.25, alpha: 1)
-            }) : Color.secondary)
+        let badge = appearance
+        HStack(spacing: 5) {
+            Image(systemName: badge.icon)
+                .accessibilityHidden(true)
+            Text(badge.title)
+        }
+        .font(.caption.bold())
+        .foregroundStyle(.white)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(badge.color, in: Capsule())
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var appearance: (title: String, icon: String, color: Color) {
+        switch room.available {
+        case true?:
+            ("Còn phòng", "checkmark.circle.fill", Color(red: 0.04, green: 0.43, blue: 0.25))
+        case false?:
+            ("Hết phòng", "xmark.circle.fill", Color(red: 0.72, green: 0.13, blue: 0.18))
+        case nil:
+            ("Chưa rõ", "questionmark.circle.fill", Color(red: 0.32, green: 0.36, blue: 0.42))
+        }
     }
 }
 

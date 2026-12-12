@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -33,6 +35,15 @@ var errNotConnected = errors.New("not connected")
 // Core is the app's connection to Messenger: the Facebook (LightSpeed) socket, the end-to-end
 // encrypted (WhatsApp-protocol) connection, and the store both write to.
 type Core struct {
+	lifetime     context.Context
+	stop         context.CancelFunc
+	proxyURL     string
+	mediaHTTP    *http.Client
+	logFile      *os.File
+	threadMapLock sync.Mutex
+	threadMap map[int64]string
+	nameLookupLock sync.Mutex
+	nameLookups map[string]time.Time
 	historyMu    sync.Mutex
 	threadPageMu sync.Mutex
 	output       func([]byte)
@@ -55,7 +66,7 @@ type Core struct {
 	initialTable *table.LSTable
 
 	pendingLock sync.Mutex
-	pending     map[string]pendingSend // otid → local echo
+	pending     map[string]pendingSend // otid â†’ local echo
 
 	// Requests that send or change messages run one at a time, in the order they came.
 	sendQueue chan func()
@@ -68,11 +79,14 @@ type Core struct {
 	appActive atomic.Bool
 }
 
+var configureConnectBackoff sync.Once
+
 func NewCore(dataDir string, output ...func([]byte)) *Core {
+	lifetime, stop := context.WithCancel(context.Background())
 	// Messenger's connection is tried again sooner than messagix's default (up to 5 minutes
-	// after repeated failures: the app showed "Waiting for network…" long after it was back).
+	// after repeated failures: the app showed "Waiting for networkâ€¦" long after it was back).
 	// The app also reconnects at once when the network comes back (reconnectNow).
-	messagix.MaxConnectBackoff = 30 * time.Second
+	configureConnectBackoff.Do(func() { messagix.MaxConnectBackoff = 30 * time.Second })
 	logFile, err := os.OpenFile(filepath.Join(dataDir, "core.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	var log zerolog.Logger
 	if err == nil {
@@ -81,6 +95,11 @@ func NewCore(dataDir string, output ...func([]byte)) *Core {
 		log = zerolog.Nop()
 	}
 	c := &Core{
+		lifetime: lifetime,
+		stop: stop,
+		logFile: logFile,
+		threadMap: make(map[int64]string),
+		nameLookups: make(map[string]time.Time),
 		dataDir:   dataDir,
 		log:       log,
 		pending:   make(map[string]pendingSend),
@@ -93,11 +112,44 @@ func NewCore(dataDir string, output ...func([]byte)) *Core {
 	}
 	_ = os.MkdirAll(c.mediaDir(), 0o700)
 	go func() {
-		for fn := range c.sendQueue {
-			fn()
+		for {
+			select {
+			case <-lifetime.Done():
+				return
+			case fn := <-c.sendQueue:
+				fn()
+			}
 		}
 	}()
 	return c
+}
+
+// ConfigureMobileProxy runs before Start. The proxy applies to Messenger, not VRU services.
+func (c *Core) ConfigureMobileProxy(address string) {
+	c.proxyURL = address
+	if parsed, err := url.Parse(address); err == nil && address != "" {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = http.ProxyURL(parsed)
+		c.mediaHTTP = &http.Client{Transport: transport}
+	}
+}
+
+// StopMobile preserves the current account's session and database on disk.
+func (c *Core) StopMobile() {
+	c.stop()
+	c.disconnect()
+	if c.mediaHTTP != nil {
+		c.mediaHTTP.CloseIdleConnections()
+	}
+	if c.wa != nil {
+		_ = c.wa.Close()
+	}
+	if c.store != nil {
+		_ = c.store.db.Close()
+	}
+	if c.logFile != nil {
+		_ = c.logFile.Close()
+	}
 }
 
 // mediaDir holds downloaded attachments and pictures imported from the web app.
@@ -107,7 +159,7 @@ func (c *Core) mediaDir() string {
 
 // Start opens the databases, closes `ready` (so requests start being served) and connects
 // if a session was saved.
-func (c *Core) Start(ready chan struct{}) {
+func (c *Core) Start(ready chan struct{}, resumeSession ...bool) {
 	defer close(ready)
 	var err error
 	c.store, err = OpenStore(filepath.Join(c.dataDir, "app.db"))
@@ -119,7 +171,7 @@ func (c *Core) Start(ready chan struct{}) {
 	waDB, err := sql.Open("sqlite", "file:"+filepath.Join(c.dataDir, "e2ee.db")+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err == nil {
 		c.wa = sqlstore.NewWithDB(waDB, "sqlite", waLog.Zerolog(c.log.With().Str("component", "whatsmeow-store").Logger()))
-		err = c.wa.Upgrade(context.Background())
+		err = c.wa.Upgrade(c.lifetime)
 	}
 	if err != nil {
 		c.log.Err(err).Msg("Failed to open E2EE database")
@@ -137,7 +189,7 @@ func (c *Core) Start(ready chan struct{}) {
 	} else if fresh != nil {
 		savedCookies = fresh
 	}
-	if savedCookies == nil || !savedCookies.IsLoggedIn() {
+	if savedCookies == nil || !savedCookies.IsLoggedIn() || (len(resumeSession) > 0 && !resumeSession[0]) {
 		c.setState(stateLoggedOut, "")
 		return
 	}
@@ -274,8 +326,14 @@ func (c *Core) Login(ctx context.Context, values map[string]string) error {
 		return fmt.Errorf("logged in user ID mismatch")
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	previousID := c.selfID()
 	c.disconnect()
-	c.forgetAccount()
+	if previousID != "" && previousID != id64(user.GetFBID()) {
+		c.forgetAccount()
+	}
 	c.mu.Lock()
 	c.cookies = ck
 	c.account = accountFromUser(user)
@@ -343,8 +401,8 @@ func (c *Core) forgetAccount() {
 	_ = os.RemoveAll(filepath.Join(c.dataDir, "history-http"))
 	c.historyMu.Unlock()
 	_ = c.store.Wipe()
-	forgetThreadMappings()
-	forgetNameLookups()
+	c.forgetThreadMappings()
+	c.forgetNameLookups()
 	c.pendingLock.Lock()
 	c.pending = make(map[string]pendingSend)
 	c.pendingLock.Unlock()
@@ -356,9 +414,13 @@ func (c *Core) forgetAccount() {
 
 func (c *Core) newClient(ck *cookies.Cookies) *messagix.Client {
 	log := c.log.With().Str("component", "messagix").Logger().Hook(callNotificationHook{c})
-	return messagix.NewClient(ck, log, &messagix.Config{
+	client := messagix.NewClient(ck, log, &messagix.Config{
 		ClientSettings: exhttp.SensibleClientSettings,
 	})
+	if c.proxyURL != "" {
+		_ = client.GetHTTP().SetProxy(c.proxyURL)
+	}
+	return client
 }
 
 func (c *Core) connectWithRetry() {
@@ -369,9 +431,10 @@ func (c *Core) connectWithRetry() {
 			return
 		}
 		cli := c.newClient(ck)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(c.lifetime, 2*time.Minute)
 		user, tbl, err := cli.LoadMessagesPage(ctx)
 		cancel()
+		if c.lifetime.Err() != nil { return }
 		if err == nil && user.GetFBID() != ck.GetUserID() {
 			err = fmt.Errorf("%w: browser account mismatch", httpclient.ErrTokenInvalidated)
 		}
@@ -401,6 +464,8 @@ func (c *Core) connectWithRetry() {
 		// Until the next try, or sooner when the network comes back (reconnectNow).
 		select {
 		case <-time.After(delay):
+		case <-c.lifetime.Done():
+			return
 		case <-c.retryNow:
 		}
 		delay = min(delay*2, 30*time.Second)
@@ -409,8 +474,13 @@ func (c *Core) connectWithRetry() {
 
 // attach takes ownership of a freshly loaded client and opens the socket.
 func (c *Core) attach(cli *messagix.Client, initialTable *table.LSTable) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(c.lifetime)
 	c.mu.Lock()
+	if ctx.Err() != nil {
+		c.mu.Unlock()
+		cancel()
+		return
+	}
 	c.cancel = cancel
 	c.connCtx = ctx
 	c.cli = cli
@@ -538,7 +608,7 @@ func (c *Core) connectE2EE() {
 		// Logged out meanwhile.
 		return
 	}
-	ctx := context.Background()
+	ctx := c.lifetime
 	fbid := ck.GetUserID()
 
 	dev := c.loadDevice(ctx, fbid)
@@ -564,6 +634,12 @@ func (c *Core) connectE2EE() {
 		c.log.Err(err).Msg("Failed to prepare E2EE client")
 		return
 	}
+	if c.proxyURL != "" {
+		if err := e2ee.SetProxyAddress(c.proxyURL); err != nil {
+			c.log.Warn().Msg("Could not configure encrypted transport proxy")
+			return
+		}
+	}
 	e2ee.SynchronousAck = true
 	e2ee.AddEventHandler(c.handleWAEvent)
 	c.mu.Lock()
@@ -574,7 +650,7 @@ func (c *Core) connectE2EE() {
 	}
 	c.e2ee = e2ee
 	c.mu.Unlock()
-	if err = e2ee.Connect(); err != nil {
+	if err = e2ee.ConnectContext(c.lifetime); err != nil {
 		c.log.Err(err).Msg("Failed to connect E2EE client")
 	}
 }
@@ -602,7 +678,7 @@ func (c *Core) loadDevice(ctx context.Context, fbid int64) *waStore.Device {
 
 // resetE2EE throws away the E2EE device and registers a fresh one.
 func (c *Core) resetE2EE() {
-	ctx := context.Background()
+	ctx := c.lifetime
 	c.mu.Lock()
 	e2ee := c.e2ee
 	c.e2ee = nil

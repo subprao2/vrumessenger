@@ -42,7 +42,10 @@ func (c *Core) HandleRequest(data []byte) {
 	}
 	switch req.Method {
 	case "messages.send", "messages.sendMedia", "messages.react", "messages.unsend", "messages.edit", "messages.setPinned", "polls.create", "polls.vote":
-		c.sendQueue <- run
+		select {
+		case c.sendQueue <- run:
+		case <-c.lifetime.Done():
+		}
 	default:
 		go run()
 	}
@@ -87,7 +90,7 @@ func (c *Core) dispatch(req rpcRequest) (any, error) {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(c.lifetime, 2*time.Minute)
 	defer cancel()
 
 	switch req.Method {

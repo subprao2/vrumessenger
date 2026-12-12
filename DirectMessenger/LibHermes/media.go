@@ -65,7 +65,7 @@ func (c *Core) downloadMedia(ctx context.Context, messageID, attachmentID string
 			}
 		}
 	case att.URL != "" && att.Kind != kindLink:
-		data, err = httpGet(ctx, att.URL)
+		data, err = c.httpGet(ctx, att.URL)
 	default:
 		return "", errors.New("attachment has no downloadable media")
 	}
@@ -110,7 +110,7 @@ func (c *Core) saveVideoThumbnail(messageID, attachmentID string, data []byte) (
 }
 
 // httpGet downloads from Facebook's CDN the way the web app's <img> does.
-func httpGet(ctx context.Context, url string) ([]byte, error) {
+func (c *Core) httpGet(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -121,7 +121,11 @@ func httpGet(ctx context.Context, url string) ([]byte, error) {
 	req.Header.Set("Sec-Fetch-Dest", "image")
 	req.Header.Set("Sec-Fetch-Mode", "no-cors")
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	resp, err := http.DefaultClient.Do(req)
+	client := http.DefaultClient
+	if c.mediaHTTP != nil {
+		client = c.mediaHTTP
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
