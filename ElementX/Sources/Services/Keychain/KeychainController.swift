@@ -37,8 +37,13 @@ final nonisolated class KeychainController: KeychainControllerProtocol {
     }
     
     init(service: KeychainControllerService, accessGroup: String?) {
-        restorationTokenKeychain = Keychain(service: service.restorationTokenID, accessGroup: accessGroup)
-        mainKeychain = Keychain(service: service.mainID, accessGroup: accessGroup)
+        if let accessGroup {
+            restorationTokenKeychain = Keychain(service: service.restorationTokenID, accessGroup: accessGroup)
+            mainKeychain = Keychain(service: service.mainID, accessGroup: accessGroup)
+        } else {
+            restorationTokenKeychain = Keychain(service: service.restorationTokenID)
+            mainKeychain = Keychain(service: service.mainID)
+        }
     }
     
     // MARK: - Restoration Tokens
