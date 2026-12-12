@@ -8,6 +8,7 @@ struct InboxView: View {
     @State private var showPeople = false
     @State private var confirmSignOut = false
     @State private var loadingMore = false
+    @State private var requestList = "mayKnow"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +34,15 @@ struct InboxView: View {
             }
             .scrollIndicators(.hidden)
 
+            if filter == .requests {
+                Picker("Danh sách tin nhắn chờ", selection: $requestList) {
+                    Text("Có thể quen").tag("mayKnow")
+                    Text("Spam").tag("spam")
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
             List {
                 ForEach(visibleThreads) { thread in
                     Button {
@@ -50,10 +60,18 @@ struct InboxView: View {
                                 }
                             }
                             .tint(.teal)
+                        } else if filter != .requests {
+                            Button("Chưa đọc", systemImage: "envelope.badge") {
+                                Task {
+                                    do { try await core.action("threads.setUnread", params: ["threadID": thread.id, "enabled": true]) }
+                                    catch { core.issue = "Chưa đánh dấu được hội thoại." }
+                                }
+                            }
+                            .tint(.teal)
                         }
                     }
                 }
-                if !visibleThreads.isEmpty, query.isEmpty, filter == .all {
+                if query.isEmpty && (filter == .requests || (filter == .all && !visibleThreads.isEmpty)) {
                     Button {
                         Task { await loadMore() }
                     } label: {
@@ -64,13 +82,19 @@ struct InboxView: View {
                 }
             }
             .listStyle(.plain)
-            .refreshable { await core.refreshInbox() }
+            .refreshable {
+                if filter == .requests { await fetchRequests() }
+                else { await core.refreshInbox() }
+            }
             .overlay {
-                if visibleThreads.isEmpty {
+                if visibleThreads.isEmpty, filter != .requests {
                     ContentUnavailableView(query.isEmpty ? "Chưa có hội thoại" : "Không tìm thấy hội thoại",
                                            systemImage: "bubble.left.and.bubble.right")
                 }
             }
+        }
+        .task(id: filter == .requests ? requestList : "") {
+            if filter == .requests { await fetchRequests() }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm trong hộp thư")
         .navigationDestination(item: $path) { thread in
@@ -112,17 +136,23 @@ struct InboxView: View {
     private var visibleThreads: [Conversation] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return core.inbox.filter { thread in
-            filter.includes(thread) && (term.isEmpty || thread.name.localizedStandardContains(term) || thread.snippet.localizedStandardContains(term))
+            filter.includes(thread) && (filter != .requests || thread.requestList == requestList) && (term.isEmpty || thread.name.localizedStandardContains(term) || thread.snippet.localizedStandardContains(term))
         }.sorted {
             $0.lastActivity == $1.lastActivity ? $0.id < $1.id : $0.lastActivity > $1.lastActivity
         }
+    }
+
+    private func fetchRequests() async {
+        do { try await core.action("requests.load", params: ["requestList": requestList]) }
+        catch { if !Task.isCancelled { core.issue = "Không tải được danh sách tin nhắn chờ." } }
     }
 
     private func loadMore() async {
         loadingMore = true
         defer { loadingMore = false }
         do {
-            let _: EmptyReply = try await core.request("threads.loadMore")
+            if filter == .requests { try await core.action("requests.load", params: ["requestList": requestList, "more": true]) }
+            else { try await core.action("threads.loadMore") }
         } catch {
             core.issue = "Không tải thêm được hội thoại."
         }
@@ -229,28 +259,45 @@ private struct PeopleSearch: View {
     @State private var people: [Person] = []
     @State private var searching = false
     @State private var opening = false
+    @State private var selection: [Person] = []
     @State private var issue: String?
 
     var body: some View {
         NavigationStack {
-            List(people) { person in
-                Button {
-                    Task {
-                        opening = true
-                        defer { opening = false }
-                        do { select(try await core.request("threads.open", params: ["userID": person.id])) }
-                        catch { issue = "Không mở được hội thoại." }
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        MessengerAvatar(name: person.name, url: person.avatarURL, size: 42)
-                        VStack(alignment: .leading) {
-                            Text(person.name)
-                            if let detail = person.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            List {
+                if !selection.isEmpty {
+                    Section("Người nhận") {
+                        ForEach(selection) { person in
+                            Button(role: .destructive) {
+                                selection.removeAll { $0.id == person.id }
+                            } label: {
+                                Label(person.name, systemImage: "minus.circle")
+                            }
                         }
                     }
                 }
-                .disabled(opening)
+                ForEach(people) { person in
+                    Button {
+                        if selection.contains(where: { $0.id == person.id }) {
+                            selection.removeAll { $0.id == person.id }
+                        } else {
+                            selection.append(person)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            MessengerAvatar(name: person.name, url: person.avatarURL, size: 42)
+                            VStack(alignment: .leading) {
+                                Text(person.name)
+                                if let detail = person.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            if selection.contains(where: { $0.id == person.id }) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal)
+                            }
+                        }
+                    }
+                    .disabled(opening)
+                }
             }
             .listStyle(.plain)
             .overlay {
@@ -258,15 +305,37 @@ private struct PeopleSearch: View {
                     ProgressView()
                 } else if let issue {
                     ContentUnavailableView(issue, systemImage: "exclamationmark.circle")
-                } else if people.isEmpty {
+                } else if people.isEmpty && selection.isEmpty {
                     ContentUnavailableView(query.isEmpty ? "Nhập tên người nhận" : "Không tìm thấy người nhận", systemImage: "person.crop.circle")
                 }
             }
             .navigationTitle("Tin nhắn mới")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm người trên Messenger")
-            .toolbar { Button("Đóng") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(selection.count > 1 ? "Tạo nhóm" : "Mở chat") { Task { await openSelection() } }
+                        .disabled(selection.isEmpty || opening)
+                }
+            }
             .task(id: query) { await search() }
+        }
+    }
+
+    private func openSelection() async {
+        guard let first = selection.first else { return }
+        opening = true
+        issue = nil
+        defer { opening = false }
+        do {
+            if selection.count == 1 {
+                select(try await core.request("threads.open", params: ["userID": first.id]))
+            } else {
+                select(try await core.request("threads.createGroup", params: ["userIDs": selection.map(\.id)]))
+            }
+        } catch {
+            issue = "Không mở được hội thoại."
         }
     }
 

@@ -10,6 +10,9 @@ struct Conversation: Decodable, Identifiable, Hashable {
     let avatarURL: URL?
     let isMarketplace: Bool
     let isEncrypted: Bool
+    let isGroup: Bool
+    let pinnedMessageIDs: [String]?
+    let participants: [Person]?
     let isMuted: Bool
     let requestList: String?
 }
@@ -27,7 +30,7 @@ struct Message: Decodable, Identifiable {
     let replyTo: ReplyQuote?
 }
 
-struct Person: Decodable, Identifiable {
+struct Person: Decodable, Identifiable, Hashable {
     let id: String
     let name: String
     let avatarURL: URL?
@@ -41,6 +44,25 @@ struct Attachment: Decodable, Identifiable {
     let previewURL: URL?
     let filename: String?
     let title: String?
+    let poll: MessengerPoll?
+}
+
+struct MessengerPoll: Decodable, Identifiable {
+    let id: String
+    let question: String?
+    let options: [Option]?
+    let isComplete: Bool?
+
+    struct Option: Decodable, Identifiable {
+        let id: String
+        let text: String
+        let voteCount: Int
+        let voted: Bool?
+    }
+}
+
+struct DownloadedFile: Decodable {
+    let path: String
 }
 
 struct Reaction: Decodable {
@@ -155,6 +177,10 @@ final class MessengerCore: ObservableObject {
         default:
             break
         }
+    }
+
+    func action(_ method: String, params: [String: Any] = [:]) async throws {
+        let _: EmptyReply = try await request(method, params: params)
     }
 
     func refreshInbox() async {

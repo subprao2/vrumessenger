@@ -1,3 +1,4 @@
+import Security
 import SwiftUI
 
 struct TranslationView: View {
@@ -48,6 +49,7 @@ struct TranslationView: View {
             }
             .navigationTitle("Dịch")
             .toolbar { Button("Đóng") { dismiss() } }
+            .task { code = TranslationAccessCode.read() ?? "" }
             .onChange(of: language) { result = nil }
         }
     }
@@ -58,11 +60,12 @@ struct TranslationView: View {
         issue = nil
         defer { isLoading = false }
 
+        let accessCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         let endpoint = URL(string: "https://tool.vruspeed.com/api/vrugram/translate")!
         var request = URLRequest(url: endpoint, timeoutInterval: 28)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(code.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(accessCode)", forHTTPHeaderField: "Authorization")
 
         do {
             request.httpBody = try JSONEncoder().encode(["draft": text, "language": language])
@@ -77,6 +80,9 @@ struct TranslationView: View {
                 return
             }
             result = translation
+            if !TranslationAccessCode.save(accessCode) {
+                issue = "Không lưu được mã truy cập vào Keychain."
+            }
         } catch {
             issue = "Không thể kết nối dịch vụ dịch."
         }
@@ -84,5 +90,33 @@ struct TranslationView: View {
 
     private struct Reply: Decodable {
         let translation: String
+    }
+}
+
+private enum TranslationAccessCode {
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "com.subprao2.vrumessenger.direct.translation",
+         kSecAttrAccount as String: "access-code"]
+    }
+
+    static func read() -> String? {
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func save(_ code: String) -> Bool {
+        let data = Data(code.utf8)
+        let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if update == errSecSuccess { return true }
+        guard update == errSecItemNotFound else { return false }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 }

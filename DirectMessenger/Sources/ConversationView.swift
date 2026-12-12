@@ -1,8 +1,10 @@
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ConversationView: View {
+    @Environment(\.openURL) private var openURL
     let thread: Conversation
     @ObservedObject var core: MessengerCore
 
@@ -17,6 +19,17 @@ struct ConversationView: View {
     @State private var pin = ""
     @State private var showPIN = false
     @State private var working = false
+    @State private var library: ChatLibraryMode?
+    @State private var showFiles = false
+    @State private var outgoingFile: URL?
+    @State private var showFileConfirmation = false
+    @State private var showPoll = false
+    @State private var showRename = false
+    @State private var newName = ""
+    @State private var accepted = false
+
+    private var currentThread: Conversation { core.inbox.first { $0.id == thread.id } ?? thread }
+    private var isRequest: Bool { !accepted && !(currentThread.requestList ?? "").isEmpty }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -44,20 +57,27 @@ struct ConversationView: View {
                 proxy.scrollTo("end", anchor: .bottom)
             }
         }
-        .navigationTitle(thread.name)
+        .navigationTitle(currentThread.name)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if thread.isEncrypted {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Khôi phục lịch sử mã hóa", systemImage: "lock.rotation") { showPIN = true }
+        .toolbar { chatToolbar }
+        .safeAreaInset(edge: .bottom) {
+            if isRequest {
+                VStack(spacing: 8) {
+                    Text("Chấp nhận để trả lời cuộc trò chuyện này.").font(.footnote)
+                    Button("Chấp nhận tin nhắn") { Task { await acceptRequest() } }
+                        .buttonStyle(.borderedProminent)
                         .disabled(working)
                 }
+                .frame(maxWidth: .infinity)
+                .padding()
+                .background(.regularMaterial)
+            } else {
+                composer
             }
         }
-        .safeAreaInset(edge: .bottom) { composer }
         .task {
             await updateMessages(fromServer: true)
-            if thread.unreadCount > 0 {
+            if thread.unreadCount > 0 && !isRequest {
                 let _: EmptyReply? = try? await core.request("threads.markRead", params: ["threadID": thread.id])
             }
         }
@@ -76,6 +96,38 @@ struct ConversationView: View {
                 return true
             } : nil)
         }
+        .sheet(item: $library) { mode in ChatLibrary(core: core, thread: currentThread, mode: mode) }
+        .sheet(isPresented: $showPoll) {
+            PollComposer { question, options in
+                do {
+                    try await core.action("polls.create", params: ["threadID": thread.id, "text": question, "options": options])
+                    return true
+                } catch { return false }
+            }
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { response in
+            switch response {
+            case .success(let url):
+                outgoingFile = url
+                showFileConfirmation = true
+            case .failure:
+                core.issue = "Không chọn được tệp."
+            }
+        }
+        .confirmationDialog(outgoingFile?.lastPathComponent ?? "Gửi tệp", isPresented: $showFileConfirmation, titleVisibility: .visible) {
+            Button("Gửi tệp") {
+                guard let url = outgoingFile else { return }
+                Task { await sendFile(url) }
+            }
+        }
+        .alert("Đổi tên nhóm", isPresented: $showRename) {
+            TextField("Tên nhóm", text: $newName)
+            Button("Lưu") {
+                let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { perform("threads.rename", params: ["text": name]) }
+            }
+            Button("Hủy", role: .cancel) {}
+        }
         .quickLookPreview($previewURL)
         .alert("Khôi phục lịch sử mã hóa", isPresented: $showPIN) {
             SecureField("PIN Messenger gồm 6 số", text: $pin).keyboardType(.numberPad)
@@ -92,6 +144,38 @@ struct ConversationView: View {
             Button("Thu hồi", role: .destructive) {
                 if let message = pendingRemoval { perform("messages.unsend", params: ["messageID": message.id]) }
                 pendingRemoval = nil
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var chatToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Tìm trong đoạn chat", systemImage: "magnifyingglass") { library = .search }
+                Button("Tin đã ghim", systemImage: "pin") { library = .pinned }
+                Button("Ảnh và tệp", systemImage: "photo.on.rectangle") { library = .media }
+                if currentThread.isGroup {
+                    Button("Thành viên", systemImage: "person.2") { library = .members }
+                    Button("Đổi tên nhóm", systemImage: "pencil") {
+                        newName = currentThread.name
+                        showRename = true
+                    }
+                }
+                if currentThread.isMarketplace {
+                    Button("Mở bài Marketplace", systemImage: "storefront") { Task { await openFacebook(listing: true) } }
+                }
+                Button("Mở chat trên Facebook", systemImage: "arrow.up.right.square") { Task { await openFacebook(listing: false) } }
+                if !isRequest {
+                    Button(currentThread.isMuted ? "Bật lại thông báo" : "Tắt thông báo", systemImage: currentThread.isMuted ? "bell" : "bell.slash") {
+                        perform("threads.mute", params: ["enabled": !currentThread.isMuted])
+                    }
+                }
+                if thread.isEncrypted {
+                    Button("Khôi phục lịch sử mã hóa", systemImage: "lock.rotation") { showPIN = true }
+                }
+            } label: {
+                Label("Tùy chọn cuộc trò chuyện", systemImage: "ellipsis.circle")
             }
         }
     }
@@ -121,6 +205,17 @@ struct ConversationView: View {
                 .labelStyle(.iconOnly)
                 .disabled(working || editing != nil || replyTo != nil)
                 .padding(.bottom, 8)
+                Menu {
+                    Button("Gửi tệp hoặc video", systemImage: "paperclip") { showFiles = true }
+                    if thread.isGroup && !thread.isEncrypted {
+                        Button("Tạo bình chọn", systemImage: "chart.bar.xaxis") { showPoll = true }
+                    }
+                } label: {
+                    Label("Thêm nội dung", systemImage: "plus.circle")
+                        .labelStyle(.iconOnly)
+                }
+                .disabled(working || editing != nil || replyTo != nil)
+                .padding(.bottom, 8)
                 TextField("Tin nhắn", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(10)
@@ -147,7 +242,7 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func bubble(_ message: Message) -> some View {
-        if message.isSystem {
+        if message.isSystem && !(message.attachments ?? []).contains(where: { $0.poll != nil }) {
             Text(message.text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -178,7 +273,11 @@ struct ConversationView: View {
                 .background(message.isFromMe ? Color.teal.opacity(0.19) : Color(uiColor: .secondarySystemBackground),
                             in: RoundedRectangle(cornerRadius: 14))
                 .contextMenu {
-                    if !message.isUnsent {
+                    if !message.isUnsent && !isRequest {
+                        let pinned = currentThread.pinnedMessageIDs?.contains(message.id) ?? false
+                        Button(pinned ? "Bỏ ghim trên máy" : "Ghim trên máy", systemImage: pinned ? "pin.slash" : "pin") {
+                            perform("messages.setPinned", params: ["messageID": message.id, "pinned": !pinned])
+                        }
                         Button("Trả lời", systemImage: "arrowshape.turn.up.left") {
                             if editing != nil { draft = "" }
                             editing = nil
@@ -220,7 +319,9 @@ struct ConversationView: View {
 
     @ViewBuilder
     private func attachmentView(_ item: Attachment, message: Message) -> some View {
-        if item.kind == "link", let url = item.url, url.scheme == "https" {
+        if let poll = item.poll {
+            pollView(poll)
+        } else if item.kind == "link", let url = item.url, url.scheme == "https" {
             Link(item.title ?? url.host ?? "Mở liên kết", destination: url)
         } else if ["image", "gif", "sticker", "video", "audio", "file"].contains(item.kind) {
             Button {
@@ -246,6 +347,81 @@ struct ConversationView: View {
             }
         } else {
             Label(item.title ?? "Nội dung đính kèm", systemImage: "paperclip").foregroundStyle(.secondary)
+        }
+    }
+
+    private func pollView(_ poll: MessengerPoll) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(poll.question ?? "Bình chọn", systemImage: "chart.bar.xaxis")
+                .font(.subheadline.bold())
+            ForEach(poll.options ?? []) { option in
+                Button {
+                    var selected = (poll.options ?? []).filter { $0.voted == true }.map(\.id)
+                    if selected.contains(option.id) { selected.removeAll { $0 == option.id } }
+                    else { selected.append(option.id) }
+                    perform("polls.vote", params: ["pollID": poll.id, "selected": selected])
+                } label: {
+                    HStack {
+                        Image(systemName: option.voted == true ? "checkmark.circle.fill" : "circle")
+                        Text(option.text)
+                        Spacer()
+                        Text(String(option.voteCount)).monospacedDigit()
+                    }
+                    .font(.footnote)
+                }
+                .disabled(isRequest || poll.isComplete != true || option.id.isEmpty)
+            }
+        }
+    }
+
+    private func acceptRequest() async {
+        working = true
+        defer { working = false }
+        do {
+            try await core.action("requests.accept", params: ["threadID": thread.id])
+            accepted = true
+        } catch {
+            core.issue = "Chưa chấp nhận được tin nhắn."
+        }
+    }
+
+    private func openFacebook(listing: Bool) async {
+        do {
+            let address: BrowserAddress = try await core.request(listing ? "threads.marketplaceListing" : "threads.browserPath", params: ["threadID": thread.id])
+            let target = listing ? address.url : address.path.map { "https://www.facebook.com" + $0 }
+            guard let target, let url = URL(string: target), url.scheme == "https",
+                  let host = url.host?.lowercased(), host == "facebook.com" || host.hasSuffix(".facebook.com") else {
+                core.issue = "Không tìm thấy liên kết Facebook."
+                return
+            }
+            openURL(url)
+        } catch {
+            core.issue = "Không mở được liên kết Facebook."
+        }
+    }
+
+    private func sendFile(_ url: URL) async {
+        working = true
+        defer {
+            working = false
+            outgoingFile = nil
+        }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, let size = values.fileSize, size <= 25 * 1024 * 1024 else {
+                core.issue = "Chỉ gửi được tệp tối đa 25 MB trong bản này."
+                return
+            }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let local = folder.appending(path: url.lastPathComponent)
+            try FileManager.default.copyItem(at: url, to: local)
+            try await core.action("messages.sendMedia", params: ["threadID": thread.id, "path": local.path])
+        } catch {
+            core.issue = "Chưa gửi được tệp."
         }
     }
 
@@ -337,8 +513,9 @@ struct ConversationView: View {
         }
     }
 
-    private struct DownloadedFile: Decodable {
-        let path: String
+    private struct BrowserAddress: Decodable {
+        let url: String?
+        let path: String?
     }
 
     private struct HistoryPage: Decodable {

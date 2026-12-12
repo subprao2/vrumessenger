@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct VRUMessengerApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var core = MessengerCore.shared
     @State private var showSignIn = false
 
@@ -47,6 +48,10 @@ struct VRUMessengerApp: App {
             }
             .tint(Color.teal)
             .task { core.start() }
+            .onChange(of: scenePhase) { _, phase in
+                guard core.state != "starting" else { return }
+                Task { try? await core.action("app.setActive", params: ["enabled": phase == .active]) }
+            }
         }
     }
 }
