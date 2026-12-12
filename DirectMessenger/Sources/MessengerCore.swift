@@ -7,6 +7,11 @@ struct Conversation: Decodable, Identifiable, Hashable {
     let snippet: String
     let lastActivity: Int64
     let unreadCount: Int
+    let avatarURL: URL?
+    let isMarketplace: Bool
+    let isEncrypted: Bool
+    let isMuted: Bool
+    let requestList: String?
 }
 
 struct Message: Decodable, Identifiable {
@@ -14,7 +19,42 @@ struct Message: Decodable, Identifiable {
     let threadID: String
     let isFromMe: Bool
     let text: String
+    let timestamp: Int64
+    let isSystem: Bool
+    let isUnsent: Bool
+    let attachments: [Attachment]?
+    let reactions: [Reaction]?
+    let replyTo: ReplyQuote?
 }
+
+struct Person: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let avatarURL: URL?
+    let detail: String?
+}
+
+struct Attachment: Decodable, Identifiable {
+    let id: String
+    let kind: String
+    let url: URL?
+    let previewURL: URL?
+    let filename: String?
+    let title: String?
+}
+
+struct Reaction: Decodable {
+    let emoji: String
+}
+
+struct ReplyQuote: Decodable {
+    let text: String
+}
+
+struct HistoryStatus: Decodable {
+    let ready: Bool
+}
+
 
 struct MessagePage: Decodable {
     let messages: [Message]?
@@ -106,11 +146,29 @@ final class MessengerCore: ObservableObject {
                   let thread = try? JSONDecoder().decode(Event<Conversation>.self, from: data).data else { return }
             inbox.removeAll { $0.id == thread.id }
             inbox.append(thread)
+        case "threadRemoved":
+            if let removed = try? JSONDecoder().decode(Event<RemovedThread>.self, from: data).data {
+                inbox.removeAll { $0.id == removed.threadID }
+            }
         case "message", "historyMessage", "messageRemoved", "pendingResolved":
             revision += 1
         default:
             break
         }
+    }
+
+    func refreshInbox() async {
+        do {
+            let _: EmptyReply = try await request("threads.refresh")
+            let threads: [Conversation] = try await request("threads.list")
+            if state != "loggedOut" { inbox = threads }
+        } catch {
+            issue = "Chưa cập nhật được hộp thư."
+        }
+    }
+
+    private struct RemovedThread: Decodable {
+        let threadID: String
     }
 
     private struct Header: Decodable {
