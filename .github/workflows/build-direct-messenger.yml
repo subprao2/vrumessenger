@@ -2,11 +2,6 @@ name: Build Direct Messenger iOS
 
 on:
   workflow_dispatch:
-  push:
-    branches: [direct-messenger]
-    paths:
-      - 'DirectMessenger/**'
-      - '.github/workflows/build-direct-messenger.yml'
 
 permissions:
   contents: read
