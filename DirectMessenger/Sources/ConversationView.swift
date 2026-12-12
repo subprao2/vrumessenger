@@ -8,7 +8,13 @@ struct ConversationView: View {
     let thread: Conversation
     @ObservedObject var core: MessengerCore
 
-    @State private var messages: [Message] = []
+    @State private var timeline = ConversationTimeline()
+    @State private var isLoadingHistory = true
+    @State private var isBackfilling = false
+    @State private var hasOlderMessages = false
+    @State private var historyIssue: String?
+
+    private var messages: [Message] { timeline.messages }
     @State private var draft = ""
     @State private var replyTo: Message?
     @State private var editing: Message?
@@ -35,7 +41,10 @@ struct ConversationView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 12) {
-                    if !messages.isEmpty {
+                    if isBackfilling && !messages.isEmpty {
+                        ProgressView("Đang tải lịch sử")
+                            .font(.footnote)
+                    } else if hasOlderMessages && !messages.isEmpty {
                         Button("Tải tin cũ hơn", systemImage: "arrow.up") {
                             Task { await loadOlder() }
                         }
@@ -52,6 +61,22 @@ struct ConversationView: View {
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
+            .overlay {
+                if messages.isEmpty {
+                    if isLoadingHistory || isBackfilling {
+                        ProgressView("Đang tải tin nhắn")
+                    } else {
+                        ContentUnavailableView {
+                            Label(historyIssue ?? "Chưa có tin nhắn đã đồng bộ", systemImage: "bubble.left.and.bubble.right")
+                        } actions: {
+                            Button("Tải lại") { Task { await updateMessages(fromServer: true) } }
+                            if thread.isEncrypted {
+                                Button("Khôi phục bằng PIN") { showPIN = true }
+                            }
+                        }
+                    }
+                }
+            }
             .refreshable { await updateMessages(fromServer: true) }
             .onChange(of: messages.last?.id) { _, _ in
                 proxy.scrollTo("end", anchor: .bottom)
@@ -75,15 +100,13 @@ struct ConversationView: View {
                 composer
             }
         }
+        .onReceive(core.messageEvents, perform: apply)
         .task {
+            await updateMessages(fromServer: false)
             await updateMessages(fromServer: true)
             if thread.unreadCount > 0 && !isRequest {
                 let _: EmptyReply? = try? await core.request("threads.markRead", params: ["threadID": thread.id])
             }
-        }
-        .task(id: core.revision) {
-            guard !messages.isEmpty || core.revision > 0 else { return }
-            await updateMessages(fromServer: false)
         }
         .onChange(of: selectedPhoto) { _, photo in
             guard let photo else { return }
@@ -273,7 +296,7 @@ struct ConversationView: View {
                 .background(message.isFromMe ? Color.teal.opacity(0.19) : Color(uiColor: .secondarySystemBackground),
                             in: RoundedRectangle(cornerRadius: 14))
                 .contextMenu {
-                    if !message.isUnsent && !isRequest {
+                    if !message.isUnsent && !isRequest && !message.id.hasPrefix("pending:") {
                         let pinned = currentThread.pinnedMessageIDs?.contains(message.id) ?? false
                         Button(pinned ? "Bỏ ghim trên máy" : "Ghim trên máy", systemImage: pinned ? "pin.slash" : "pin") {
                             perform("messages.setPinned", params: ["messageID": message.id, "pinned": !pinned])
@@ -306,7 +329,11 @@ struct ConversationView: View {
                         }
                     }
                 }
-                if message.timestamp > 0 {
+                if message.status == "pending" {
+                    Text("Đang gửi…").font(.caption2).foregroundStyle(.secondary)
+                } else if message.status == "failed" {
+                    Text("Gửi thất bại").font(.caption2).foregroundStyle(.red)
+                } else if message.timestamp > 0 {
                     Text(Date(timeIntervalSince1970: Double(message.timestamp) / 1000).formatted(date: .abbreviated, time: .shortened))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -425,21 +452,48 @@ struct ConversationView: View {
         }
     }
 
+    private func apply(_ event: ConversationEvent) {
+        switch event {
+        case .message(let message) where message.threadID == thread.id:
+            timeline.upsert(message)
+            historyIssue = nil
+        case .removed(let removal) where removal.threadID == thread.id:
+            timeline.remove(removal.messageID)
+        case .resolved(let resolution) where resolution.threadID == thread.id:
+            timeline.resolve(resolution)
+        case .history(let activity) where activity.threadID == thread.id:
+            isBackfilling = activity.running
+            historyIssue = activity.error == nil ? nil : "Chưa tải được lịch sử"
+        default:
+            break
+        }
+    }
+
     private func updateMessages(fromServer: Bool) async {
+        if fromServer {
+            isLoadingHistory = true
+            historyIssue = nil
+        }
+        defer { if fromServer { isLoadingHistory = false } }
         let method = fromServer ? "messages.list" : "messages.stored"
-        guard let page: MessagePage = try? await core.request(method, params: ["threadID": thread.id, "limit": max(messages.count, 100)]),
-              !Task.isCancelled else { return }
-        messages = page.messages ?? []
+        do {
+            let page: MessagePage = try await core.request(method, params: ["threadID": thread.id, "limit": max(messages.count, 100)])
+            try Task.checkCancellation()
+            timeline.mergeStored(page.messages ?? [])
+            if fromServer { hasOlderMessages = page.hasMore ?? false }
+        } catch {
+            if fromServer && !Task.isCancelled { historyIssue = "Chưa tải được lịch sử" }
+        }
     }
 
     private func loadOlder() async {
-        guard let first = messages.first else { return }
+        guard let first = messages.first(where: { !$0.id.hasPrefix("pending:") }) else { return }
         working = true
         defer { working = false }
         do {
             let page: MessagePage = try await core.request("messages.list", params: ["threadID": thread.id, "before": first.timestamp, "limit": 50])
-            let loaded = (page.messages ?? []).filter { older in !messages.contains { $0.id == older.id } }
-            messages.insert(contentsOf: loaded, at: 0)
+            timeline.mergeStored(page.messages ?? [])
+            hasOlderMessages = page.hasMore ?? false
         } catch {
             core.issue = "Không tải được tin cũ."
         }

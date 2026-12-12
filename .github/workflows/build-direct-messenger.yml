@@ -30,6 +30,11 @@ jobs:
           go version
           xcodebuild -version
 
+      - name: Test message timeline
+        run: |
+          swiftc Sources/MessengerModels.swift Sources/ConversationTimeline.swift Tests/TimelineRegression.swift -o "$RUNNER_TEMP/vrumessenger-timeline-test"
+          "$RUNNER_TEMP/vrumessenger-timeline-test"
+
       - name: Build Hermes core for iPhone
         working-directory: DirectMessenger/Core
         run: |

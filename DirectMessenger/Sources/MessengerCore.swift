@@ -1,96 +1,13 @@
 import Combine
 import Foundation
 
-struct Conversation: Decodable, Identifiable, Hashable {
-    let id: String
-    let name: String
-    let snippet: String
-    let lastActivity: Int64
-    let unreadCount: Int
-    let avatarURL: URL?
-    let isMarketplace: Bool
-    let isEncrypted: Bool
-    let isGroup: Bool
-    let pinnedMessageIDs: [String]?
-    let participants: [Person]?
-    let isMuted: Bool
-    let requestList: String?
-}
-
-struct Message: Decodable, Identifiable {
-    let id: String
-    let threadID: String
-    let isFromMe: Bool
-    let text: String
-    let timestamp: Int64
-    let isSystem: Bool
-    let isUnsent: Bool
-    let attachments: [Attachment]?
-    let reactions: [Reaction]?
-    let replyTo: ReplyQuote?
-}
-
-struct Person: Decodable, Identifiable, Hashable {
-    let id: String
-    let name: String
-    let avatarURL: URL?
-    let detail: String?
-}
-
-struct Attachment: Decodable, Identifiable {
-    let id: String
-    let kind: String
-    let url: URL?
-    let previewURL: URL?
-    let filename: String?
-    let title: String?
-    let poll: MessengerPoll?
-}
-
-struct MessengerPoll: Decodable, Identifiable {
-    let id: String
-    let question: String?
-    let options: [Option]?
-    let isComplete: Bool?
-
-    struct Option: Decodable, Identifiable {
-        let id: String
-        let text: String
-        let voteCount: Int
-        let voted: Bool?
-    }
-}
-
-struct DownloadedFile: Decodable {
-    let path: String
-}
-
-struct Reaction: Decodable {
-    let emoji: String
-}
-
-struct ReplyQuote: Decodable {
-    let text: String
-}
-
-struct HistoryStatus: Decodable {
-    let ready: Bool
-}
-
-
-struct MessagePage: Decodable {
-    let messages: [Message]?
-}
-
-struct EmptyReply: Decodable {}
-
 @MainActor
 final class MessengerCore: ObservableObject {
     static let shared = MessengerCore()
 
     @Published private(set) var state = "starting"
     @Published private(set) var inbox: [Conversation] = []
-    @Published private(set) var revision = 0
+    let messageEvents = PassthroughSubject<ConversationEvent, Never>()
     @Published var issue: String?
     private var sequence = 0
     private var replies: [Int: (Data) -> Void] = [:]
@@ -172,8 +89,22 @@ final class MessengerCore: ObservableObject {
             if let removed = try? JSONDecoder().decode(Event<RemovedThread>.self, from: data).data {
                 inbox.removeAll { $0.id == removed.threadID }
             }
-        case "message", "historyMessage", "messageRemoved", "pendingResolved":
-            revision += 1
+        case "message", "historyMessage":
+            if let message = try? JSONDecoder().decode(Event<Message>.self, from: data).data {
+                messageEvents.send(.message(message))
+            }
+        case "messageRemoved":
+            if let removal = try? JSONDecoder().decode(Event<MessageRemoval>.self, from: data).data {
+                messageEvents.send(.removed(removal))
+            }
+        case "pendingResolved":
+            if let resolution = try? JSONDecoder().decode(Event<PendingResolution>.self, from: data).data {
+                messageEvents.send(.resolved(resolution))
+            }
+        case "historyActivity":
+            if let activity = try? JSONDecoder().decode(Event<HistoryActivity>.self, from: data).data {
+                messageEvents.send(.history(activity))
+            }
         default:
             break
         }
