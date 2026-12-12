@@ -4,10 +4,12 @@ import SwiftUI
 struct TranslationView: View {
     let text: String
     let replaceDraft: ((String) -> Bool)?
+    var showInChat: ((String) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("translation.language") private var language = "vi"
     @State private var code = ""
+    @State private var input = ""
     @State private var result: String?
     @State private var issue: String?
     @State private var isLoading = false
@@ -16,7 +18,11 @@ struct TranslationView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(text)
+                    if text.isEmpty {
+                        TextField("Nội dung cần dịch", text: $input, axis: .vertical)
+                    } else {
+                        Text(text)
+                    }
                     Picker("Ngôn ngữ đích", selection: $language) {
                         Text("Tiếng Việt").tag("vi")
                         Text("English").tag("en")
@@ -33,11 +39,18 @@ struct TranslationView: View {
                 }
                 .disabled(isLoading)
                 Button("Dịch") { Task { await translate() } }
-                    .disabled(isLoading || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isLoading || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (text.isEmpty && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 if isLoading { ProgressView() }
                 if let result {
                     Text(result).textSelection(.enabled)
                     Button("Sao chép") { UIPasteboard.general.string = result }
+                    if let showInChat {
+                        Button("Hiện dưới tin nhắn") {
+                            showInChat(result)
+                            dismiss()
+                        }
+                    }
                     if let replaceDraft {
                         Button("Thay bản nháp") {
                             if replaceDraft(result) { dismiss() }
@@ -51,6 +64,7 @@ struct TranslationView: View {
             .toolbar { Button("Đóng") { dismiss() } }
             .task { code = TranslationAccessCode.read() ?? "" }
             .onChange(of: language) { result = nil }
+            .onChange(of: input) { result = nil }
         }
     }
 
@@ -68,7 +82,7 @@ struct TranslationView: View {
         request.setValue("Bearer \(accessCode)", forHTTPHeaderField: "Authorization")
 
         do {
-            request.httpBody = try JSONEncoder().encode(["draft": text, "language": language])
+            request.httpBody = try JSONEncoder().encode(["draft": text.isEmpty ? input : text, "language": language])
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 issue = "Yêu cầu dịch thất bại. Hãy kiểm tra mã truy cập."

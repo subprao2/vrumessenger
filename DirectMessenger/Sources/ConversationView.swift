@@ -33,6 +33,10 @@ struct ConversationView: View {
     @State private var showRename = false
     @State private var newName = ""
     @State private var accepted = false
+    @StateObject private var inventoryService = RoomInventoryService.shared
+    @State private var inventorySheet: InventorySheet?
+    @State private var roomReference: MarketplaceRoomReference?
+    @State private var displayedTranslations: [String: String] = [:]
 
     private var currentThread: Conversation { core.inbox.first { $0.id == thread.id } ?? thread }
     private var isRequest: Bool { !accepted && !(currentThread.requestList ?? "").isEmpty }
@@ -77,6 +81,9 @@ struct ConversationView: View {
                     }
                 }
             }
+            .overlay {
+                FloatingChatTools(translation: openTranslation, inventory: { inventorySheet = .catalog })
+            }
             .refreshable { await updateMessages(fromServer: true) }
             .onChange(of: messages.last?.id) { _, _ in
                 proxy.scrollTo("end", anchor: .bottom)
@@ -85,6 +92,25 @@ struct ConversationView: View {
         .navigationTitle(currentThread.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { chatToolbar }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if currentThread.isMarketplace {
+                Button {
+                    inventorySheet = .marketplace
+                } label: {
+                    HStack {
+                        Label(roomReference.map { "Mã căn · " + $0.code } ?? "Xem căn khách đang hỏi", systemImage: "house")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.teal)
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if isRequest {
                 VStack(spacing: 8) {
@@ -108,6 +134,11 @@ struct ConversationView: View {
                 let _: EmptyReply? = try? await core.request("threads.markRead", params: ["threadID": thread.id])
             }
         }
+        .task(id: core.accountID) {
+            if currentThread.isMarketplace {
+                _ = try? await findRoomReference()
+            }
+        }
         .onChange(of: selectedPhoto) { _, photo in
             guard let photo else { return }
             Task { await sendPhoto(photo) }
@@ -117,7 +148,15 @@ struct ConversationView: View {
                 guard draft == item.text else { return false }
                 draft = result
                 return true
-            } : nil)
+            } : nil, showInChat: item.messageID.map { id in
+                { value in displayedTranslations[id] = value }
+            })
+        }
+        .sheet(item: $inventorySheet) { sheet in
+            RoomInventoryView(service: inventoryService, recipient: currentThread.name,
+                              reference: sheet == .marketplace ? roomReference : nil,
+                              resolveReference: sheet == .marketplace ? { try await findRoomReference() } : nil,
+                              send: sendRoom)
         }
         .sheet(item: $library) { mode in ChatLibrary(core: core, thread: currentThread, mode: mode) }
         .sheet(isPresented: $showPoll) {
@@ -288,6 +327,11 @@ struct ConversationView: View {
                             attachmentView(attachment, message: message)
                         }
                     }
+                    if let translated = displayedTranslations[message.id] {
+                        Divider()
+                        Text(translated).foregroundStyle(.primary)
+                            .accessibilityLabel("Bản dịch: " + translated)
+                    }
                     if let reactions = message.reactions, !reactions.isEmpty {
                         Text(reactions.map(\.emoji).joined(separator: " ")).font(.caption)
                     }
@@ -313,7 +357,7 @@ struct ConversationView: View {
                         }
                         if !message.text.isEmpty {
                             Button("Dịch tin nhắn", systemImage: "translate") {
-                                translation = TranslationInput(text: message.text, draft: false)
+                                translation = TranslationInput(text: message.text, draft: false, messageID: message.id)
                             }
                             Button("Sao chép", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
                             if message.isFromMe {
@@ -424,6 +468,78 @@ struct ConversationView: View {
             openURL(url)
         } catch {
             core.issue = "Không mở được liên kết Facebook."
+        }
+    }
+
+    private func openTranslation() {
+        if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            translation = TranslationInput(text: draft, draft: true)
+        } else if let message = messages.last(where: { !$0.isFromMe && !$0.isSystem && !$0.isUnsent && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            translation = TranslationInput(text: message.text, draft: false, messageID: message.id)
+        } else {
+            translation = TranslationInput(text: "", draft: false)
+        }
+    }
+
+    private func findRoomReference() async throws -> MarketplaceRoomReference? {
+        guard let accountID = core.accountID else { return nil }
+        let address: BrowserAddress? = try? await core.request("threads.browserPath", params: ["threadID": thread.id])
+        let path: String? = address?.path
+        let browserID = path.flatMap { $0.split(separator: "/").last.map { String($0) } }
+        let ids = Set<String>([thread.id, browserID].compactMap { value in
+            guard let value, !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return value
+        })
+        try await inventoryService.restore()
+        if let reference = try? await inventoryService.marketplaceReference(accountID: accountID, threadIDs: ids) {
+            try Task.checkCancellation()
+            roomReference = reference
+            return reference
+        }
+        let reference = try await inventoryService.literalMarketplaceCode(in: currentThread.name)
+        try Task.checkCancellation()
+        roomReference = reference
+        return reference
+    }
+
+    private func sendRoom(_ text: String, room: InventoryRoom, indices: [Int]) async -> RoomSendResult {
+        guard core.state == "connected", !working, !isRequest else {
+            return .failed("Hội thoại chưa sẵn sàng gửi.")
+        }
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty || !indices.isEmpty else { return .failed("Chọn ảnh hoặc nhập nội dung gửi khách.") }
+        working = true
+        defer { working = false }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var albumSent = false
+        do {
+            if !indices.isEmpty {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var paths: [String] = []
+                var total = 0
+                for index in indices {
+                    let data = try await inventoryService.photo(roomID: room.id, index: index)
+                    guard let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) else {
+                        throw RoomInventoryService.Problem("Không đọc được ảnh phòng.")
+                    }
+                    total += jpeg.count
+                    guard total <= 25 * 1024 * 1024 else {
+                        throw RoomInventoryService.Problem("Tổng ảnh vượt 25 MB. Hãy chọn ít ảnh hơn.")
+                    }
+                    let file = folder.appending(path: "room-\(index + 1).jpg")
+                    try jpeg.write(to: file, options: .atomic)
+                    paths.append(file.path)
+                }
+                try await core.action("messages.sendMedia", params: ["threadID": thread.id, "paths": paths])
+                albumSent = true
+            }
+            if !content.isEmpty {
+                try await core.action("messages.send", params: ["threadID": thread.id, "text": content])
+            }
+            return .sent
+        } catch {
+            return albumSent ? .albumOnly : .failed(error is RoomInventoryService.Problem ? error.localizedDescription : "Chưa xác nhận gửi phòng. Hãy kiểm tra hội thoại trước khi thử lại.")
         }
     }
 
@@ -576,9 +692,15 @@ struct ConversationView: View {
         let fetched: Int
     }
 
+    private enum InventorySheet: String, Identifiable {
+        case catalog, marketplace
+        var id: Self { self }
+    }
+
     private struct TranslationInput: Identifiable {
         let id = UUID()
         let text: String
         let draft: Bool
+        var messageID: String? = nil
     }
 }

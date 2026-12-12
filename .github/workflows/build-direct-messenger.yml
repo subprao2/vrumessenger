@@ -2,6 +2,8 @@ name: Build Direct Messenger iOS
 
 on:
   workflow_dispatch:
+  push:
+    tags: ["direct-build-*"]
 
 permissions:
   contents: read

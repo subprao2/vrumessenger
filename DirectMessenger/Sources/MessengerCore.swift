@@ -6,6 +6,7 @@ final class MessengerCore: ObservableObject {
     static let shared = MessengerCore()
 
     @Published private(set) var state = "starting"
+    @Published private(set) var accountID: String?
     @Published private(set) var inbox: [Conversation] = []
     let messageEvents = PassthroughSubject<ConversationEvent, Never>()
     @Published var issue: String?
@@ -67,6 +68,7 @@ final class MessengerCore: ObservableObject {
         case "state":
             guard let status = try? JSONDecoder().decode(Event<Status>.self, from: data).data else { return }
             state = status.state
+            accountID = state == "loggedOut" ? nil : status.account?.id ?? accountID
             if state == "loggedOut" {
                 inbox = []
             }
@@ -142,6 +144,8 @@ final class MessengerCore: ObservableObject {
     }
 
     private struct Status: Decodable {
+        struct Account: Decodable { let id: String }
+        let account: Account?
         let state: String
         let error: String?
     }
