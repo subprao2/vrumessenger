@@ -15,39 +15,32 @@ import (
 )
 
 type mobileSession struct {
-	generation int64
 	requests chan []byte
 }
 
 var sessionMu sync.Mutex
-var transitionMu sync.Mutex
-var session *mobileSession
-var activeCore *libhermes.Core
+var sessions = make(map[int64]*mobileSession)
+var pathLocks sync.Map
 
 //export MMStart
 func MMStart(dataDir, proxyURL *C.char, generation C.longlong, resumeSession C.int, callback C.mm_callback) {
 	dir, proxy := C.GoString(dataDir), C.GoString(proxyURL)
-	next := &mobileSession{generation: int64(generation), requests: make(chan []byte, 4096)}
-
+	key := int64(generation)
+	next := &mobileSession{requests: make(chan []byte, 4096)}
 	sessionMu.Lock()
-	if session != nil {
-		close(session.requests)
-	}
-	session = next
+	sessions[key] = next
 	sessionMu.Unlock()
 
 	go func() {
-		transitionMu.Lock()
-		defer transitionMu.Unlock()
+		lock, _ := pathLocks.LoadOrStore(dir, &sync.Mutex{})
+		mu := lock.(*sync.Mutex)
+		mu.Lock()
+		defer mu.Unlock()
 		sessionMu.Lock()
-		current := session == next
+		current := sessions[key] == next
 		sessionMu.Unlock()
 		if !current {
 			return
-		}
-
-		if activeCore != nil {
-			activeCore.StopMobile()
 		}
 		core := libhermes.NewCore(dir, func(data []byte) {
 			if callback == nil {
@@ -58,29 +51,38 @@ func MMStart(dataDir, proxyURL *C.char, generation C.longlong, resumeSession C.i
 			C.free(unsafe.Pointer(message))
 		})
 		core.ConfigureMobileProxy(proxy)
-		activeCore = core
+		defer core.StopMobile()
 		ready := make(chan struct{})
-		go func() {
-			<-ready
-			for data := range next.requests {
-				sessionMu.Lock()
-				current := session == next
-				sessionMu.Unlock()
-				if !current {
-					return
-				}
-				core.HandleRequest(data)
-			}
-		}()
 		core.Start(ready, resumeSession != 0)
+		for data := range next.requests {
+			sessionMu.Lock()
+			current := sessions[key] == next
+			sessionMu.Unlock()
+			if !current {
+				return
+			}
+			core.HandleRequest(data)
+		}
 	}()
+}
+
+//export MMStop
+func MMStop(generation C.longlong) {
+	sessionMu.Lock()
+	defer sessionMu.Unlock()
+	key := int64(generation)
+	if current := sessions[key]; current != nil {
+		delete(sessions, key)
+		close(current.requests)
+	}
 }
 
 //export MMRequest
 func MMRequest(generation C.longlong, request *C.char) C.int {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
-	if session == nil || session.generation != int64(generation) {
+	session := sessions[int64(generation)]
+	if session == nil {
 		return 0
 	}
 	select {

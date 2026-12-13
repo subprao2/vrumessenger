@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -293,8 +292,6 @@ func (t *pollPointQueryTask) GetLabel() string { return "170" }
 
 func (t *pollPointQueryTask) Create() (any, string) { return t, "poll_point_query" }
 
-// pollFetching guards against re-fetching a poll's details while a fetch is in flight.
-var pollFetching sync.Map
 
 // fetchPollDetails pulls a poll's full state (options with real IDs, votes) by ID — the web
 // app's poll_point_query — when the core doesn't already have it. This is how a poll created
@@ -307,11 +304,11 @@ func (c *Core) fetchPollDetails(threadKey, pollID int64) {
 	if len(c.store.pollOptions(id64(pollID))) > 0 {
 		return // already have it
 	}
-	if _, inFlight := pollFetching.LoadOrStore(pollID, true); inFlight {
+	if _, inFlight := c.pollFetching.LoadOrStore(pollID, true); inFlight {
 		return
 	}
 	go func() {
-		defer pollFetching.Delete(pollID)
+		defer c.pollFetching.Delete(pollID)
 		cli := c.client()
 		if cli == nil {
 			return

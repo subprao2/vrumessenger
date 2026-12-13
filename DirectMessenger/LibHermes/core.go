@@ -74,6 +74,7 @@ type Core struct {
 	// Link pictures and video thumbnails already asked for this launch ("<message>/<attachment>"),
 	// by loadMissingPictures.
 	pictureLoads sync.Map
+	pollFetching sync.Map
 
 	// Whether the app is active, reported to Messenger on connecting (reportAppState).
 	appActive atomic.Bool

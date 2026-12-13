@@ -14,6 +14,50 @@ enum RoomDelivery {
 @MainActor
 final class MessengerCore: ObservableObject {
     static let shared = MessengerCore()
+    private static var nextGeneration: Int64 = 0
+    private static var running: [Int64: MessengerCore] = [:]
+
+    @Published private(set) var allAccounts = false
+    private(set) var additionalAccounts: [UUID: MessengerCore] = [:]
+    private var accountObservers: [UUID: AnyCancellable] = [:]
+    private let secondary: Bool
+
+    func setAllAccounts(_ enabled: Bool) {
+        guard enabled != allAccounts else { return }
+        allAccounts = enabled
+        reconcileAccounts()
+    }
+
+    private func reconcileAccounts() {
+        let desired = allAccounts ? profiles.filter { $0.id != profileID && $0.facebookID != nil } : []
+        let ids = Set(desired.map(\.id))
+        for id in Array(additionalAccounts.keys) where !ids.contains(id) {
+            removeAdditionalAccount(id)
+        }
+        for profile in desired where additionalAccounts[profile.id] == nil {
+            let account = MessengerCore(secondary: true)
+            account.profiles = [profile]
+            additionalAccounts[profile.id] = account
+            accountObservers[profile.id] = account.objectWillChange.sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            account.activate(profile.id)
+        }
+    }
+
+    private func removeAdditionalAccount(_ id: UUID) {
+        accountObservers.removeValue(forKey: id)
+        additionalAccounts.removeValue(forKey: id)?.stopSession()
+    }
+
+    private func stopSession() {
+        Self.running.removeValue(forKey: generation)
+        MMStop(generation)
+        generation = 0
+        let previous = replies
+        replies.removeAll()
+        previous.values.forEach { $0(nil) }
+    }
 
     @Published private(set) var state = "starting"
     @Published private(set) var accountID: String?
@@ -29,7 +73,7 @@ final class MessengerCore: ObservableObject {
     private(set) var generation: Int64 = 0
     private var replies: [Int: (Data?) -> Void] = [:]
 
-    private init() {}
+    private init(secondary: Bool = false) { self.secondary = secondary }
 
     func start() {
         guard profileID == nil else { return }
@@ -63,11 +107,12 @@ final class MessengerCore: ObservableObject {
                 return
             }
             let proxy = savedProxy?.url.absoluteString ?? ""
-            generation += 1
+            if !secondary { removeAdditionalAccount(id) }
+            stopSession()
+            Self.nextGeneration += 1
+            generation = Self.nextGeneration
             let next = generation
-            let previous = replies
-            replies.removeAll()
-            previous.values.forEach { $0(nil) }
+            Self.running[next] = self
             let notesURL = directory.appending(path: "customer-notes.json")
             customerNotes = (try? Data(contentsOf: notesURL))
                 .flatMap { try? JSONDecoder().decode([String: CustomerNote].self, from: $0) } ?? [:]
@@ -85,12 +130,12 @@ final class MessengerCore: ObservableObject {
                         guard let raw else { return }
                         let data = Data(String(cString: raw).utf8)
                         Task { @MainActor in
-                            let core = MessengerCore.shared
-                            if core.generation == generation { core.receive(data) }
+                            MessengerCore.running[generation]?.receive(data)
                         }
                     }
                 }
             }
+            if !secondary { reconcileAccounts() }
         } catch {
             if profileID == nil { state = "loggedOut" }
             issue = "Không tạo được kho lưu trữ cho tài khoản này."
@@ -103,6 +148,10 @@ final class MessengerCore: ObservableObject {
         profiles[index].proxyEnabled = proxy != nil
         saveProfiles()
         if profileID == id { activate(id) }
+        else if allAccounts {
+            removeAdditionalAccount(id)
+            reconcileAccounts()
+        }
         return true
     }
 
@@ -150,6 +199,7 @@ final class MessengerCore: ObservableObject {
     }
 
     private func saveProfiles() {
+        guard !secondary else { return }
         if let data = try? JSONEncoder().encode(profiles) { UserDefaults.standard.set(data, forKey: "messenger.profiles") }
         UserDefaults.standard.set(profileID?.uuidString, forKey: "messenger.activeProfile")
     }
@@ -195,6 +245,7 @@ final class MessengerCore: ObservableObject {
                 profiles[index].facebookID = account.id
                 profiles[index].name = account.name
                 saveProfiles()
+                if !secondary { reconcileAccounts() }
             }
             if state == "loggedOut" {
                 inbox = []
@@ -203,12 +254,12 @@ final class MessengerCore: ObservableObject {
             if state == "loggedOut", status.error?.isEmpty == false {
                 issue = "Không thể kết nối Messenger. Hãy kiểm tra phiên Facebook rồi thử lại."
             }
-            if state == "connected" || (state == "connecting" && previousState == "starting") {
+            if state == "connected" || ((state == "connecting" || state == "disconnected") && previousState == "starting") {
                 let connection = generation
-                let requestedState = state
+                let wasConnected = state == "connected"
                 Task {
                     if let threads: [Conversation] = try? await request("threads.list", expectedGeneration: connection),
-                       connection == generation, state == requestedState {
+                       connection == generation, state != "loggedOut", wasConnected || state != "connected" {
                         inbox = threads
                     }
                 }
@@ -245,6 +296,12 @@ final class MessengerCore: ObservableObject {
 
     func action(_ method: String, params: [String: Any] = [:], expectedGeneration: Int64? = nil) async throws {
         let _: EmptyReply = try await request(method, params: params, expectedGeneration: expectedGeneration)
+    }
+
+    func setAppActive(_ active: Bool) async {
+        for account in [self] + Array(additionalAccounts.values) {
+            try? await account.action("app.setActive", params: ["enabled": active])
+        }
     }
 
     func refreshInbox() async {

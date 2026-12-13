@@ -14,7 +14,9 @@ struct VRUMessengerApp: App {
         WindowGroup {
             NavigationStack {
                 Group {
-                    if core.state == "loggedOut" {
+                    if core.allAccounts {
+                        InboxView(core: core, showAccounts: { showAccounts = true }).id(core.profileID)
+                    } else if core.state == "loggedOut" {
                         VStack(spacing: 18) {
                             Image("VRULogo")
                                 .resizable()
@@ -84,7 +86,7 @@ struct VRUMessengerApp: App {
             .task { core.start() }
             .onChange(of: scenePhase) { _, phase in
                 guard core.state != "starting" else { return }
-                Task { try? await core.action("app.setActive", params: ["enabled": phase == .active]) }
+                Task { await core.setAppActive(phase == .active) }
             }
         }
     }

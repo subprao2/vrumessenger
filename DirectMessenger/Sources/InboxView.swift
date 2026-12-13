@@ -5,19 +5,28 @@ struct InboxView: View {
     let showAccounts: () -> Void
     @State private var query = ""
     @State private var filter: InboxFilter = .all
-    @State private var path: Conversation?
+    @State private var path: InboxConversation?
     @State private var showPeople = false
     @State private var confirmSignOut = false
     @State private var loadingMore = false
     @State private var requestList = "mayKnow"
 
     private var activeAccountName: String {
-        core.profiles.first(where: { $0.id == core.profileID })?.name ?? "Tài khoản Facebook"
+        if core.allAccounts { return "Tất cả tài khoản" }
+        return core.profiles.first(where: { $0.id == core.profileID })?.name ?? "Tài khoản Facebook"
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if core.state == "connecting" || core.state == "disconnected" {
+            if core.allAccounts {
+                let offline = accounts.filter { $0.state != "connected" }.count
+                if offline > 0 {
+                    Text("\(offline) tài khoản chưa kết nối")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                }
+            } else if core.state == "connecting" || core.state == "disconnected" {
                 HStack(spacing: 8) {
                     if core.state == "disconnected" {
                         Image(systemName: "exclamationmark.circle")
@@ -66,30 +75,35 @@ struct InboxView: View {
                 .padding(.bottom, 8)
             }
             List {
-                ForEach(visibleThreads) { thread in
-                    Button {
-                        path = thread
-                    } label: {
-                        InboxRow(thread: thread, note: core.customerNotes[thread.id])
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .swipeActions {
-                        if thread.unreadCount > 0 {
-                            Button("Đã đọc", systemImage: "envelope.open") {
-                                Task {
-                                    let _: EmptyReply? = try? await core.request("threads.markRead", params: ["threadID": thread.id])
+                ForEach(visibleThreads) { row in
+                    let thread = row.thread
+                    if let account = account(for: row.profileID) {
+                        let generation = account.generation
+                        Button {
+                            path = row
+                        } label: {
+                            InboxRow(thread: thread, note: account.customerNotes[thread.id],
+                                     accountName: core.allAccounts ? core.profiles.first { $0.id == row.profileID }?.name : nil)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        .swipeActions {
+                            if thread.unreadCount > 0 {
+                                Button("Đã đọc", systemImage: "envelope.open") {
+                                    Task {
+                                        let _: EmptyReply? = try? await account.request("threads.markRead", params: ["threadID": thread.id], expectedGeneration: generation)
+                                    }
                                 }
-                            }
-                            .tint(.vruBlue)
-                        } else if filter != .requests {
-                            Button("Chưa đọc", systemImage: "envelope.badge") {
-                                Task {
-                                    do { try await core.action("threads.setUnread", params: ["threadID": thread.id, "enabled": true]) }
-                                    catch { core.issue = "Chưa đánh dấu được hội thoại." }
+                                .tint(.vruBlue)
+                            } else if filter != .requests {
+                                Button("Chưa đọc", systemImage: "envelope.badge") {
+                                    Task {
+                                        do { try await account.action("threads.setUnread", params: ["threadID": thread.id, "enabled": true], expectedGeneration: generation) }
+                                        catch { core.issue = "Chưa đánh dấu được hội thoại." }
+                                    }
                                 }
+                                .tint(.vruBlue)
                             }
-                            .tint(.vruBlue)
                         }
                     }
                 }
@@ -106,7 +120,7 @@ struct InboxView: View {
             .listStyle(.plain)
             .refreshable {
                 if filter == .requests { await fetchRequests() }
-                else { await core.refreshInbox() }
+                else { await refreshInboxes() }
             }
             .overlay {
                 if visibleThreads.isEmpty, filter != .requests {
@@ -115,22 +129,36 @@ struct InboxView: View {
                 }
             }
         }
-        .task(id: filter == .requests ? requestList : "") {
+        .task(id: filter == .requests ? [requestList] + accounts.filter { $0.state == "connected" }.map { String($0.generation) }.sorted() : []) {
             if filter == .requests { await fetchRequests() }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm trong hộp thư")
-        .navigationDestination(item: $path) { thread in
-            ConversationView(thread: thread, core: core, sessionGeneration: core.generation)
+        .navigationDestination(item: $path) { row in
+            if let account = account(for: row.profileID) {
+                ConversationView(thread: row.thread, core: account, sessionGeneration: account.generation)
+                    .onReceive(account.$issue) { issue in
+                        if account !== core, let issue {
+                            core.issue = issue
+                            account.issue = nil
+                        }
+                    }
+            }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Menu {
+                    Button {
+                        core.setAllAccounts(true)
+                    } label: {
+                        Label("Tất cả tài khoản", systemImage: core.allAccounts ? "checkmark" : "tray.2")
+                    }
                     ForEach(core.profiles) { profile in
                         Button {
+                            core.setAllAccounts(false)
                             guard profile.id != core.profileID else { return }
                             core.activate(profile.id)
                         } label: {
-                            if profile.id == core.profileID {
+                            if !core.allAccounts && profile.id == core.profileID {
                                 Label(profile.name, systemImage: "checkmark")
                             } else {
                                 Text(profile.name)
@@ -162,14 +190,17 @@ struct InboxView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Tin nhắn mới", systemImage: "square.and.pencil") { showPeople = true }
+                    .disabled(core.state != "connected")
             }
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     Button("Cập nhật hộp thư", systemImage: "arrow.clockwise") {
-                        Task { await core.refreshInbox() }
+                        Task { await refreshInboxes() }
                     }
-                    Button("Đăng xuất", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        confirmSignOut = true
+                    if !core.allAccounts {
+                        Button("Đăng xuất", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            confirmSignOut = true
+                        }
                     }
                 } label: {
                     Label("Tùy chọn hộp thư", systemImage: "ellipsis.circle")
@@ -187,40 +218,76 @@ struct InboxView: View {
         .sheet(isPresented: $showPeople) {
             PeopleSearch(core: core) { thread in
                 showPeople = false
-                path = thread
+                if let id = core.profileID { path = InboxConversation(profileID: id, thread: thread) }
             }
         }
     }
 
-    private var visibleThreads: [Conversation] {
+    private var accounts: [MessengerCore] {
+        core.allAccounts ? [core] + Array(core.additionalAccounts.values) : [core]
+    }
+
+    private func account(for profileID: UUID) -> MessengerCore? {
+        if core.profileID == profileID { return core }
+        return core.additionalAccounts[profileID]
+    }
+
+    private func refreshInboxes() async {
+        for account in accounts where account.state == "connected" {
+            await account.refreshInbox()
+        }
+    }
+
+    private var visibleThreads: [InboxConversation] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return core.inbox.filter { thread in
-            guard filter.includes(thread), filter != .requests || thread.requestList == requestList else { return false }
-            if term.isEmpty { return true }
-            let note = core.customerNotes[thread.id]
-            return thread.name.localizedStandardContains(term) || thread.snippet.localizedStandardContains(term)
-                || note?.text.localizedStandardContains(term) == true
-                || note?.tags.contains(where: { $0.localizedStandardContains(term) }) == true
+        return accounts.flatMap { account -> [InboxConversation] in
+            guard let id = account.profileID else { return [] }
+            return account.inbox.compactMap { thread in
+                guard filter.includes(thread), filter != .requests || thread.requestList == requestList else { return nil }
+                let note = account.customerNotes[thread.id]
+                guard term.isEmpty || thread.name.localizedStandardContains(term) || thread.snippet.localizedStandardContains(term)
+                    || note?.text.localizedStandardContains(term) == true
+                    || note?.tags.contains(where: { $0.localizedStandardContains(term) }) == true else { return nil }
+                return InboxConversation(profileID: id, thread: thread)
+            }
         }.sorted {
-            $0.lastActivity == $1.lastActivity ? $0.id < $1.id : $0.lastActivity > $1.lastActivity
+            if $0.thread.lastActivity != $1.thread.lastActivity { return $0.thread.lastActivity > $1.thread.lastActivity }
+            return $0.id < $1.id
         }
     }
 
     private func fetchRequests() async {
-        do { try await core.action("requests.load", params: ["requestList": requestList]) }
-        catch { if !Task.isCancelled { core.issue = "Không tải được danh sách tin nhắn chờ." } }
+        await loadAcrossAccounts("requests.load", params: ["requestList": requestList])
     }
 
     private func loadMore() async {
         loadingMore = true
         defer { loadingMore = false }
-        do {
-            if filter == .requests { try await core.action("requests.load", params: ["requestList": requestList, "more": true]) }
-            else { try await core.action("threads.loadMore") }
-        } catch {
-            core.issue = "Không tải thêm được hội thoại."
+        if filter == .requests {
+            await loadAcrossAccounts("requests.load", params: ["requestList": requestList, "more": true])
+        } else {
+            await loadAcrossAccounts("threads.loadMore", params: [:])
         }
     }
+
+    private func loadAcrossAccounts(_ method: String, params: [String: Any]) async {
+        for account in accounts where !core.allAccounts || account.state == "connected" {
+            guard !Task.isCancelled else { return }
+            do { try await account.action(method, params: params) }
+            catch { if !Task.isCancelled { core.issue = "Không tải thêm được hội thoại." } }
+        }
+    }
+}
+
+private struct InboxConversation: Identifiable, Hashable {
+    let profileID: UUID
+    let thread: Conversation
+    var id: String { profileID.uuidString + ":" + thread.id }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
 }
 
 private enum InboxFilter: String, CaseIterable, Identifiable {
@@ -277,6 +344,7 @@ struct MessengerAvatar: View {
 private struct InboxRow: View {
     let thread: Conversation
     let note: CustomerNote?
+    let accountName: String?
 
     private var pinCount: Int { thread.pinnedMessageIDs?.count ?? 0 }
 
@@ -287,6 +355,12 @@ private struct InboxRow: View {
                 Text(thread.name)
                     .font(.body.weight(thread.unreadCount > 0 ? .bold : .semibold))
                     .lineLimit(1)
+                if let accountName {
+                    Label(accountName, systemImage: "person.crop.circle")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.vruBlue)
+                        .lineLimit(1)
+                }
                 if !thread.snippet.isEmpty {
                     Text(thread.snippet)
                         .font(.subheadline)
