@@ -17,11 +17,17 @@ struct InboxView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if core.state == "connecting" {
+            if core.state == "connecting" || core.state == "disconnected" {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Đang kết nối Messenger")
+                    if core.state == "disconnected" {
+                        Image(systemName: "exclamationmark.circle")
+                        Text("Mất kết nối Messenger")
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text("Đang kết nối Messenger")
+                    }
                 }
+                .accessibilityElement(children: .combine)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 6)
@@ -64,7 +70,7 @@ struct InboxView: View {
                     Button {
                         path = thread
                     } label: {
-                        InboxRow(thread: thread, tags: core.customerNotes[thread.id]?.tags ?? [])
+                        InboxRow(thread: thread, note: core.customerNotes[thread.id])
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
@@ -270,7 +276,9 @@ struct MessengerAvatar: View {
 
 private struct InboxRow: View {
     let thread: Conversation
-    let tags: [String]
+    let note: CustomerNote?
+
+    private var pinCount: Int { thread.pinnedMessageIDs?.count ?? 0 }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -285,8 +293,27 @@ private struct InboxRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if !tags.isEmpty {
-                    Label(tags.joined(separator: " · "), systemImage: "tag")
+                if pinCount > 0 {
+                    Label("Đã ghim · \(pinCount)", systemImage: "pin.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.vruBlue)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.vruBlue.opacity(0.12), in: Capsule())
+                }
+                if let note, !note.text.isEmpty {
+                    Label {
+                        Text(note.text)
+                            .lineLimit(1)
+                    } icon: {
+                        Image(systemName: "note.text")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Ghi chú: \(note.text)")
+                }
+                if let note, !note.tags.isEmpty {
+                    Label(note.tags.joined(separator: " · "), systemImage: "tag")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Color.vruBlue)
                         .lineLimit(1)

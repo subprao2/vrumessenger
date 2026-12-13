@@ -724,9 +724,10 @@ type waMediaInfo struct {
 
 type storedAttachment struct {
 	apiAttachment
-	WA          *waMediaInfo `json:"wa,omitempty"`
-	ThumbnailWA *waMediaInfo `json:"thumbnailWA,omitempty"`
-	thumbnail   []byte
+	ReceiverFetchID string `json:"receiverFetchID,omitempty"`
+	WA              *waMediaInfo `json:"wa,omitempty"`
+	ThumbnailWA     *waMediaInfo `json:"thumbnailWA,omitempty"`
+	thumbnail       []byte
 }
 
 type messageRow struct {
@@ -804,6 +805,23 @@ func (s *Store) putMessage(m *messageRow, historical bool) error {
 	_, err := s.db.Exec(`INSERT INTO messages (`+messageColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `+conflict,
 		m.ID, m.ThreadID, m.SenderID, m.Timestamp, m.Text, m.IsSystem, string(replyJSON), string(attachmentsJSON),
 		m.Status, m.IsUnsent, m.IsEdited, m.OTID, m.WAChat, m.WASender, string(mentionsJSON))
+	// A replay of history can restore sticker metadata that an older app did not save.
+	if err == nil && historical && replaced == nil {
+		for _, attachment := range m.Attachments {
+			if attachment.ReceiverFetchID == "" {
+				continue
+			}
+			_, err = s.db.Exec(`UPDATE messages SET attachments=json_set(attachments,
+				(SELECT '$[' || key || '].receiverFetchID' FROM json_each(attachments)
+				 WHERE json_extract(value, '$.id')=?), ?)
+				WHERE id=? AND is_unsent=0 AND EXISTS (SELECT 1 FROM json_each(attachments)
+				 WHERE json_extract(value, '$.id')=? AND json_extract(value, '$.receiverFetchID') IS NULL)`,
+				attachment.ID, attachment.ReceiverFetchID, m.ID, attachment.ID)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if err == nil && replaced != nil {
 		for _, path := range webPageFiles(replaced) {
 			_ = os.Remove(path)

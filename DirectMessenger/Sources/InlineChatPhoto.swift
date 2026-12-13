@@ -6,6 +6,9 @@ struct InlineChatPhoto: View {
     let messageID: String
     let height: CGFloat
     let core: MessengerCore
+    let sessionGeneration: Int64
+    private var isSticker: Bool { item.kind == "sticker" }
+    private var retryLabel: String { isSticker ? "Tải lại sticker" : "Tải lại ảnh" }
     let open: (URL) -> Void
 
     @State private var image: UIImage?
@@ -19,11 +22,11 @@ struct InlineChatPhoto: View {
             else if failed { attempt += 1 }
         } label: {
             ZStack {
-                Color.primary.opacity(0.08)
+                Color.primary.opacity(isSticker && image != nil ? 0 : 0.08)
                 if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: isSticker ? .fit : .fill)
                 } else if failed {
-                    Label("Tải lại ảnh", systemImage: "arrow.clockwise")
+                    Label(retryLabel, systemImage: "arrow.clockwise")
                         .font(.caption)
                 } else {
                     ProgressView().controlSize(.small)
@@ -35,7 +38,7 @@ struct InlineChatPhoto: View {
         }
         .buttonStyle(.plain)
         .disabled(image == nil && !failed)
-        .accessibilityLabel(failed ? "Tải lại ảnh" : "Ảnh đính kèm")
+        .accessibilityLabel(failed ? retryLabel : (isSticker ? "Sticker" : "Ảnh đính kèm"))
         .task(id: LoadKey(messageID: messageID, path: item.localPath, attempt: attempt)) {
             await load()
         }
@@ -54,7 +57,7 @@ struct InlineChatPhoto: View {
             let download: DownloadedFile = try await core.request("media.download", params: [
                 "messageID": messageID,
                 "attachmentID": item.id
-            ])
+            ], expectedGeneration: sessionGeneration)
             try Task.checkCancellation()
             image = Self.thumbnail(path: download.path)
             file = URL(fileURLWithPath: download.path)

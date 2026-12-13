@@ -13,6 +13,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 
+	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
 
@@ -45,6 +46,19 @@ func (c *Core) downloadMedia(ctx context.Context, messageID, attachmentID string
 	var data []byte
 	var err error
 	switch {
+	case att.ReceiverFetchID != "":
+		client, connErr := waitForConnection(ctx, c, c.requireClient)
+		if connErr != nil {
+			return "", connErr
+		}
+		var media *messagix.ReceiverFetchMedia
+		media, err = client.FetchReceiverFetchMedia(ctx, att.ReceiverFetchID)
+		if err == nil {
+			data, err = c.httpGet(ctx, media.URL)
+			if err == nil {
+				att.MimeType = media.MimeType
+			}
+		}
 	case att.WA != nil:
 		e2ee, connErr := waitForConnection(ctx, c, c.requireE2EE)
 		if connErr != nil {
@@ -63,6 +77,11 @@ func (c *Core) downloadMedia(ctx context.Context, messageID, attachmentID string
 			} else {
 				err = fmt.Errorf("refresh encrypted attachment: %w", refreshErr)
 			}
+		}
+	case att.Kind == kindSticker && att.PreviewURL != "" && att.PreviewURL != att.URL:
+		data, err = c.httpGet(ctx, att.URL)
+		if err != nil {
+			data, err = c.httpGet(ctx, att.PreviewURL)
 		}
 	case att.URL != "" && att.Kind != kindLink:
 		data, err = c.httpGet(ctx, att.URL)

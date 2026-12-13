@@ -468,7 +468,7 @@ func (c *Core) storeFBMessage(m *table.WrappedMessage, cs *changeSet) {
 	if !isThumbsUp {
 		for _, s := range m.Stickers {
 			add(apiAttachment{
-				ID: s.AttachmentFbid, Kind: kindSticker, URL: firstNonEmpty(s.PreviewUrl, s.ImageUrl),
+				ID: s.AttachmentFbid, Kind: kindSticker, URL: firstNonEmpty(s.ImageUrl, s.PreviewUrl), PreviewURL: s.PreviewUrl,
 				Width: int(s.PreviewWidth), Height: int(s.PreviewHeight), MimeType: s.PreviewUrlMimeType,
 			})
 		}

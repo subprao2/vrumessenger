@@ -512,8 +512,8 @@ struct ConversationView: View {
             }
             .frame(width: 212)
         } else if let photo = photos.first {
-            inlinePhoto(photo, message: message, height: 180)
-                .frame(maxWidth: 212)
+            inlinePhoto(photo, message: message, height: photo.kind == "sticker" ? 120 : 180)
+                .frame(maxWidth: photo.kind == "sticker" ? 120 : 212)
         }
         ForEach(attachments.filter { !$0.isImage }) { item in
             attachmentView(item, message: message)
@@ -521,7 +521,7 @@ struct ConversationView: View {
     }
 
     private func inlinePhoto(_ item: Attachment, message: Message, height: CGFloat) -> some View {
-        InlineChatPhoto(item: item, messageID: message.id, height: height, core: core) { file in
+        InlineChatPhoto(item: item, messageID: message.id, height: height, core: core, sessionGeneration: sessionGeneration) { file in
             previewURL = file
         }
     }

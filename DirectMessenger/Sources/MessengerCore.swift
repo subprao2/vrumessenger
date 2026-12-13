@@ -200,7 +200,7 @@ final class MessengerCore: ObservableObject {
                 inbox = []
                 roomDeliveries = [:]
             }
-            if status.error?.isEmpty == false {
+            if state == "loggedOut", status.error?.isEmpty == false {
                 issue = "Không thể kết nối Messenger. Hãy kiểm tra phiên Facebook rồi thử lại."
             }
             if state == "connected" || (state == "connecting" && previousState == "starting") {

@@ -391,6 +391,7 @@ func fillConsumerContent(row *messageRow, content *waConsumerApplication.Consume
 			return false
 		}
 		a := waAttachment(attachmentID(), kindSticker, transport.GetIntegral().GetTransport(), whatsmeow.MediaImage)
+		a.ReceiverFetchID = firstNonEmpty(transport.GetAncillary().GetReceiverFetchID(), transport.GetIntegral().GetReceiverFetchID())
 		a.Width, a.Height = int(transport.GetAncillary().GetWidth()), int(transport.GetAncillary().GetHeight())
 		row.Attachments = append(row.Attachments, a)
 	case content.GetViewOnceMessage() != nil:
